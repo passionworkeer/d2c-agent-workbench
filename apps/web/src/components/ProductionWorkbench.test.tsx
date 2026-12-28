@@ -1,5 +1,5 @@
 import type { TraceEvent } from "@d2c/contracts";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProductionWorkbench } from "./ProductionWorkbench";
@@ -124,6 +124,48 @@ afterEach(() => {
 });
 
 describe("ProductionWorkbench", () => {
+  it("does not subscribe after leaving during an edit rerun", async () => {
+    const user = userEvent.setup();
+    let finishRepair!: (result: { runId: string }) => void;
+    apiMocks.repairProductionRun.mockReturnValueOnce(new Promise(resolve => { finishRepair = resolve; }));
+    const view = render(<ProductionWorkbench />);
+    await user.click(screen.getByRole("button", { name: "载入黄金样例" }));
+    await user.click(screen.getByRole("button", { name: "运行生产闭环" }));
+    await screen.findByText("COMPLETED");
+    await user.click(screen.getByRole("button", { name: "展开文案编辑" }));
+    fireEvent.change(screen.getByLabelText("hero-title 文本"), { target: { value: "等待保存的新文案" } });
+    await user.click(screen.getByRole("button", { name: "保存编辑到 Run" }));
+    await user.click(await screen.findByRole("button", { name: "按编辑重跑闭环" }));
+    expect(apiMocks.repairProductionRun).toHaveBeenCalledWith("run-1");
+    view.unmount();
+    await act(async () => { finishRepair({ runId: "run-1" }); });
+    expect(apiMocks.subscribeToProductionRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores queued events on a closed stream while a new run is active", async () => {
+    const user = userEvent.setup();
+    const stop = vi.fn(() => undefined);
+    let previous!: (event: TraceEvent) => void;
+    let current!: (event: TraceEvent) => void;
+    apiMocks.subscribeToProductionRun
+      .mockImplementationOnce((_id, receive) => { previous = receive; return stop; })
+      .mockImplementationOnce((_id, receive) => { current = receive; return () => undefined; });
+    render(<ProductionWorkbench />);
+    await user.click(screen.getByRole("button", { name: "载入黄金样例" }));
+    await user.click(screen.getByRole("button", { name: "运行生产闭环" }));
+    await act(async () => { previous(event("COMPLETED", "第一轮完成")); });
+    apiMocks.createProductionRun.mockResolvedValueOnce({ runId: "run-2" });
+    await user.click(screen.getByRole("button", { name: "运行生产闭环" }));
+    expect(stop).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      previous(event("RENDERED", "上一轮迟到的截图", { artifactId: "late" }));
+      current({ ...event("BUILT", "当轮构建通过"), runId: "run-2" });
+    });
+    expect(apiMocks.getProductionArtifact).not.toHaveBeenCalledWith("run-1", "late");
+    expect(screen.queryByText("上一轮迟到的截图")).toBeNull();
+    expect(screen.getByText("当轮构建通过")).toBeVisible();
+  });
+
   it("keeps generated code inspectable when the browser fails before a screenshot is produced", async () => {
     apiMocks.subscribeToProductionRun.mockImplementation((_id, onEvent) => {
       onEvent(event("GENERATED", "真实代码已写入工作区", { artifactId: "generated-1", files: ["src/Page.tsx"] }));

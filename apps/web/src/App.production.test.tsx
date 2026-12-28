@@ -46,6 +46,7 @@ it("仅保留三个真实页面，Mock 按当前选择回放实跑证据，切�
   api.demo.mockImplementation(async (sampleId: string) => savedDemo(sampleId));
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: /活动页生产/ }));
+  await screen.findByRole("button", { name: "载入黄金样例" });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "载入黄金样例" })); });
   expect(document.querySelectorAll(".sample-switcher .sample-chip")).toHaveLength(3);
   expect(screen.queryByText(/夏日好物节（主视觉页）/)).toBeNull();
@@ -80,6 +81,7 @@ it("缺失演示包明确报错，不回退到其他页面或虚构成功", asyn
   api.demo.mockRejectedValue(new Error("本地演示记录不存在"));
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: /活动页生产/ }));
+  await screen.findByRole("button", { name: "载入黄金样例" });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "载入黄金样例" })); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "运行 Mock 演示" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("本地演示记录不存在");
@@ -97,6 +99,7 @@ it.each(["COMPLETED", "FAILED"] as const)("活动页内按钮启动真实生产�
   const topbar = within(document.querySelector(".topbar") as HTMLElement);
   expect(topbar.queryByRole("button", { name: "运行设计稿生成演示" })).toBeNull();
   expect(topbar.getByRole("button", { name: "运行 Mock 演示" })).toBeDisabled();
+  await screen.findByRole("button", { name: "运行生产闭环" });
   expect(screen.getAllByRole("button", { name: "运行生产闭环" })).toHaveLength(1);
   expect(screen.getByRole("button", { name: "运行生产闭环" })).toBeDisabled();
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "载入黄金样例" })); });
@@ -118,4 +121,31 @@ it.each(["COMPLETED", "FAILED"] as const)("活动页内按钮启动真实生产�
   expect(screen.getByRole("button", { name: "下载代码包" })).toBeEnabled();
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Figma → 代码/ })); });
   expect(topbar.queryByText("prod-real")).toBeNull();
+});
+
+it("离开生产模式后，迟到的启动响应不能订阅旧 Run 或覆盖重新进入后主动启动的 Run", async () => {
+  let finishFirst!: (result: { runId: string }) => void;
+  api.create.mockReturnValueOnce(new Promise(resolve => { finishFirst = resolve; }))
+    .mockResolvedValueOnce({ runId: "prod-current" });
+  const close = vi.fn();
+  api.subscribe.mockReturnValue(close);
+  render(<App />);
+  const start = async () => {
+    fireEvent.click(screen.getByRole("button", { name: /活动页生产/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "载入黄金样例" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "运行生产闭环" })); });
+  };
+  await start();
+  expect(api.create).toHaveBeenCalledTimes(1);
+  expect(api.subscribe).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /Figma → 代码/ }));
+  await start();
+  expect(api.create).toHaveBeenCalledTimes(2);
+  await act(async () => { finishFirst({ runId: "prod-old" }); });
+  expect(api.subscribe).toHaveBeenCalledTimes(1);
+  expect(api.subscribe).toHaveBeenCalledWith("prod-current", expect.any(Function), expect.any(Function));
+  expect(within(document.querySelector<HTMLElement>(".topbar")!).getByText("prod-current")).toBeVisible();
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /参考图 → 设计稿/ }));
+  expect(close).toHaveBeenCalledTimes(1);
 });

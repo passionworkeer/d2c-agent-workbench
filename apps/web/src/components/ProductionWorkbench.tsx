@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ActivitySpec, ProductionMetrics, ProductionViolation, SpecEditOp, TraceEvent, SemanticReviewEvidence } from "@d2c/contracts";
 import { buildFigmaImportBundle } from "@d2c/figma-patcher";
 import {
@@ -52,7 +52,7 @@ function diffTextOps(spec: ActivitySpec, baseline: ActivitySpec): SpecEditOp[] {
 
 export type ProductionStatus = { running: boolean; runId: string | null; events: TraceEvent[]; error: string | null; replay?: boolean; canReplay?: boolean };
 
-export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (status: ProductionStatus) => void } = {}) {
+export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (status: ProductionStatus) => void }) {
   const [events, setEvents] = useState<TraceEvent[]>([]);
   const [violations, setViolations] = useState<ProductionViolation[]>([]);
   const [selectedViolation, setSelectedViolation] = useState<ProductionViolation | null>(null);
@@ -98,10 +98,16 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
   useEffect(() => {
     onStatusChange?.({ running, runId, events, error, replay: Boolean(demo), canReplay: sampleLoaded && !running && !demoLoading });
   }, [onStatusChange, running, runId, events, error, demo, sampleLoaded, demoLoading]);
-  // 保存当前 SSE 订阅的取消函数：新 run 开始前与组件卸载时关闭，避免 EventSource 泄漏
-  const unsubscribeRef = useRef<(() => void) | null>(null);
+  // A subscription starts with the user's action, before the POST returns.
+  // Aborting detaches this view. It does not cancel an accepted server job.
+  const subscription = useRef<AbortController | null>(null);
+  function beginSubscription() {
+    subscription.current?.abort();
+    subscription.current = new AbortController();
+    return subscription.current.signal;
+  }
   const renderRequestRef = useRef(0);
-  useEffect(() => () => { unsubscribeRef.current?.(); renderRequestRef.current += 1; }, []);
+  useLayoutEffect(() => () => { subscription.current?.abort(); renderRequestRef.current += 1; }, []);
 
   // 挂载即拉历史 Run（服务端不可达时静默隐藏面板，不阻塞新 run）
   const refreshHistory = useCallback(() => {
@@ -163,13 +169,14 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
     }
   }, []);
 
-  function subscribe(id: string) {
-    unsubscribeRef.current?.();
-    unsubscribeRef.current = subscribeToProductionRun(id, (event) => {
+  function subscribe(id: string, signal: AbortSignal) {
+    const close = subscribeToProductionRun(id, (event) => {
+      if (signal.aborted) return;
       void pushEvent(event);
       if (TERMINAL_STATES.has(event.state)) {
         void getProductionRun(id)
           .then((detail) => {
+            if (signal.aborted) return;
             if (detail.violations.length) setViolations(detail.violations);
             if (detail.latestEvaluation) setLatestMetrics(detail.latestEvaluation);
             if (detail.latestTextEvidence) setLatestTextEvidence(detail.latestTextEvidence);
@@ -177,19 +184,21 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
             setRunning(false);
             refreshHistory();
           })
-          .catch(() => setRunning(false));
+          .catch(() => { if (!signal.aborted) setRunning(false); });
       }
     }, () => {
+      if (signal.aborted) return;
       setError("事件流中断，请刷新查看 Run 状态");
       setRunning(false);
     });
+    signal.addEventListener("abort", close, { once: true });
   }
 
   // 只读回看历史 Run：事件流/评测指标/文本证据/违规从落盘记录整批恢复，
   // 截图几何走 artifacts；无工作区引用，编辑与修复按钮保持不可用（服务端 repair 会如实 409）
   async function viewHistoryRun(id: string, replay?: ProductionDemo) {
     if (running || (!replay && (demoLoading || id === runId))) return;
-    unsubscribeRef.current?.();
+    subscription.current?.abort();
     const request = ++renderRequestRef.current;
     try {
       const detail = replay?.run ?? await getProductionRun(id);
@@ -245,7 +254,7 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
   // 切换样例：清空上一轮展示状态（事件/违规/截图/分数/证据指标），编辑面板由 useEffect 重置
   function switchSample(sampleId: string) {
     if ((sampleId === selectedSampleId && !historyView) || running || demoLoading) return;
-    unsubscribeRef.current?.();
+    subscription.current?.abort();
     renderRequestRef.current += 1;
     if (sampleId === selectedSampleId) setEditableSpec(selectedSample?.payload.spec ?? null);
     setSelectedSampleId(sampleId);
@@ -273,7 +282,7 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
 
   async function runLoop() {
     if (running || demoLoading || !sampleLoaded) return;
-    unsubscribeRef.current?.();
+    const signal = beginSubscription();
     renderRequestRef.current += 1;
     setRunning(true);
     setError(null);
@@ -294,13 +303,15 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
       const sample = selectedSample ?? GOLDEN_SAMPLES[0]!;
       const submittedSpec = editableSpec ?? sample.payload.spec;
       const { runId: id } = await createProductionRun({ ...sample.payload, spec: submittedSpec });
+      if (signal.aborted) return;
       savedSpecRef.current = submittedSpec;
       setEditSaved(false);
       setRunId(id);
       setReportSampleId(sample.id);
       setViewports([]);
-      subscribe(id);
+      subscribe(id, signal);
     } catch (cause) {
+      if (signal.aborted) return;
       setError(cause instanceof Error ? cause.message : "生产闭环启动失败");
       setRunning(false);
     }
@@ -375,6 +386,7 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
   // 按编辑重跑：服务端会因 specEdited 强制重新生成，保证新 spec 与代码一致
   async function rerunAfterEdit() {
     if (!runId || running) return;
+    const signal = beginSubscription();
     renderRequestRef.current += 1;
     setRunning(true);
     setError(null);
@@ -390,8 +402,9 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
     setLatestSemanticReview(null);
     try {
       await repairProductionRun(runId);
-      subscribe(runId);
+      if (!signal.aborted) subscribe(runId, signal);
     } catch (cause) {
+      if (signal.aborted) return;
       setError(cause instanceof Error ? cause.message : "重跑失败");
       setRunning(false);
     }

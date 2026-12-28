@@ -98,7 +98,7 @@ export interface ProductionPreview {
 }
 
 export async function getProductionDemo(sampleId: string): Promise<ProductionDemo> {
-  const demo = await readJson<ProductionDemo>(await fetch(`/production-demos/${encodeURIComponent(sampleId)}.json`));
+  const demo = await readJson<ProductionDemo>(await fetch(`${import.meta.env.BASE_URL}production-demos/${encodeURIComponent(sampleId)}.json`));
   if (demo.sampleId !== sampleId || demo.run.sampleId !== sampleId || demo.run.state !== "COMPLETED") throw new Error("该页面没有完整的实跑演示记录，请先生成并保存证据包。");
   return demo;
 }
@@ -250,10 +250,16 @@ export const SAMPLE_ATLAS_URL: Record<string, string> = {
   "pet-red-packet": petRedPacketAtlasUrl,
 };
 
-const referenceNodesOf = (raw: string, ids: string[]): Record<string, Rect> => {
+function sampleGeometry(raw: string, ids: string[]) {
   const spec = JSON.parse(raw) as ActivitySpec;
-  return Object.fromEntries(ids.map((id) => [id, spec.nodes.find((node) => node.id === id)!.sourceBox]));
-};
+  const boxes = new Map(spec.nodes.map((node) => [node.id, node.sourceBox]));
+  const referenceNodes = Object.fromEntries(ids.map((id) => {
+    const box = boxes.get(id);
+    if (!box) throw new Error(`活动页缺少参考节点：${id}`);
+    return [id, box] as const;
+  }));
+  return { spec, referenceNodes };
+}
 
 export const GOLDEN_SAMPLES: GoldenSample[] = [
   {
@@ -264,7 +270,6 @@ export const GOLDEN_SAMPLES: GoldenSample[] = [
     targetRepository: "examples/activity-target",
     payload: {
       sampleId: "commerce-feed",
-      spec: JSON.parse(commerceFeedSpecJson) as ActivitySpec,
       mappings: [
         {
           nodeId: "page", figmaComponent: "CommerceFeedRoot",
@@ -274,7 +279,7 @@ export const GOLDEN_SAMPLES: GoldenSample[] = [
           evidence: ["真实截图混合重建：导航/卡片/底栏语义化组件 + 参考图裁切素材，real-pages.test 全量文本与几何校验通过"],
         },
       ],
-      referenceNodes: referenceNodesOf(commerceFeedSpecJson, ["top-nav", "commerce-search", "quick-actions", "promo-banner", "product-grid", "product-tissue-card", "product-tea-card", "bottom-nav"]),
+      ...sampleGeometry(commerceFeedSpecJson, ["top-nav", "commerce-search", "quick-actions", "promo-banner", "product-grid", "product-tissue-card", "product-tea-card", "bottom-nav"]),
     },
   },
   {
@@ -285,7 +290,6 @@ export const GOLDEN_SAMPLES: GoldenSample[] = [
     targetRepository: "examples/activity-target",
     payload: {
       sampleId: "summer-game-festival",
-      spec: JSON.parse(gameFestivalSpecJson) as ActivitySpec,
       mappings: [
         {
           nodeId: "page", figmaComponent: "SummerGameFestivalRoot",
@@ -295,7 +299,7 @@ export const GOLDEN_SAMPLES: GoldenSample[] = [
           evidence: ["真实截图混合重建：任务/福利/兑换/Tab 语义化组件 + 主视觉裁切，real-pages.test 全量文本与几何校验通过"],
         },
       ],
-      referenceNodes: referenceNodesOf(gameFestivalSpecJson, ["festival-hero", "collab-header", "task-list", "benefit-panel", "reward-cards", "daily-tasks", "activity-tabs"]),
+      ...sampleGeometry(gameFestivalSpecJson, ["festival-hero", "collab-header", "task-list", "benefit-panel", "reward-cards", "daily-tasks", "activity-tabs"]),
     },
   },
   {
@@ -306,7 +310,6 @@ export const GOLDEN_SAMPLES: GoldenSample[] = [
     targetRepository: "examples/activity-target",
     payload: {
       sampleId: "pet-red-packet",
-      spec: JSON.parse(petRedPacketSpecJson) as ActivitySpec,
       mappings: [
         {
           nodeId: "page", figmaComponent: "PetRedPacketRoot",
@@ -316,7 +319,7 @@ export const GOLDEN_SAMPLES: GoldenSample[] = [
           evidence: ["真实截图混合重建：养成舞台/喂食/任务区语义化组件 + 标题与舞台素材裁切，real-pages.test 全量文本与几何校验通过"],
         },
       ],
-      referenceNodes: referenceNodesOf(petRedPacketSpecJson, ["pet-app-nav", "level-progress", "pet-stage", "feed-action", "pet-task-section", "bottom-nav"]),
+      ...sampleGeometry(petRedPacketSpecJson, ["pet-app-nav", "level-progress", "pet-stage", "feed-action", "pet-task-section", "bottom-nav"]),
     },
   },
 ];

@@ -45,7 +45,9 @@ export function ProductionComparison({ sample, runId, renderRevision, running, f
   const canonicalWidth = sample?.payload.spec.page.canonicalViewport.width;
   const activeViewport = viewports.find((viewport) => viewport.name === selectedViewport)
     ?? viewports.find((viewport) => viewport.width === canonicalWidth) ?? viewports[0];
-  const livePreview = preview?.runId === runId && preview.url === `/production-previews/index.html?run=${encodeURIComponent(runId ?? "")}` ? preview : undefined;
+  const livePreview = preview?.runId === runId && preview.url === `/production-previews/index.html?run=${encodeURIComponent(runId ?? "")}`
+    ? { ...preview, url: import.meta.env.BASE_URL + preview.url.slice(1) }
+    : undefined;
   const live = livePreview && activeViewport && !showScreenshot;
   const nodeSource = selectedNode ? livePreview?.nodes[selectedNode.id] : undefined;
 

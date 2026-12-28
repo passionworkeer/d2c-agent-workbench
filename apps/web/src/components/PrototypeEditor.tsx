@@ -1,7 +1,8 @@
-import { useMemo, useState, type ReactNode } from "react";
-import { Puck, type Config, type Data } from "@measured/puck";
-import "@measured/puck/puck.css";
+import { useMemo, type ReactNode } from "react";
 import type { ActivitySpec, SpecEditOp } from "@d2c/contracts";
+import { deferredPanel } from "./deferredPanel";
+
+const PuckCanvas = deferredPanel("PuckCanvas", "原型画布", () => import("./PuckCanvas"));
 
 // Puck 原型适配器：ActivitySpec role → Puck 组件配置，节点树 → Puck 数据。
 // 文本编辑经带 label 的输入发出类型化 SpecEditOp（set-content），
@@ -68,10 +69,8 @@ export function buildPuckData(spec: ActivitySpec): PuckAdapterData {
 
 export function PrototypeEditor({ spec, onEdit }: PrototypeEditorProps) {
   const config = useMemo(() => buildPuckConfig(spec), [spec]);
-  const initialData = useMemo(() => buildPuckData(spec), [spec]);
-  const [data, setData] = useState<PuckAdapterData>(initialData);
+  const data = useMemo(() => buildPuckData(spec), [spec]);
   const textNodes = useMemo(() => spec.nodes.filter((node) => node.role === "text" && node.content?.text !== undefined), [spec]);
-  const [drafts, setDrafts] = useState<Record<string, string>>(() => Object.fromEntries(textNodes.map((node) => [node.id, node.content?.text ?? ""])));
   return (
     <div className="prototype-editor">
       <div className="prototype-fields" data-testid="prototype-fields">
@@ -81,10 +80,9 @@ export function PrototypeEditor({ spec, onEdit }: PrototypeEditorProps) {
             <span style={{ display: "block", fontSize: 12, color: "#666" }}>{`${node.id} 文本`}</span>
             <input
               aria-label={`${node.id} 文本`}
-              value={drafts[node.id] ?? ""}
+              value={node.content?.text ?? ""}
               onChange={(event) => {
                 const text = event.target.value;
-                setDrafts((current) => ({ ...current, [node.id]: text }));
                 onEdit([{ kind: "set-content", nodeId: node.id, text }]);
               }}
             />
@@ -98,24 +96,7 @@ export function PrototypeEditor({ spec, onEdit }: PrototypeEditorProps) {
             </div>
           ))}
       </div>
-      <div className="prototype-canvas" data-testid="prototype-puck">
-        <Puck
-          config={config as unknown as Config}
-          data={data as unknown as Data}
-          onPublish={(published) => {
-            const next = published as unknown as PuckAdapterData;
-            setData(next);
-            const ops: SpecEditOp[] = [];
-            for (const item of next.content) {
-              const node = spec.nodes.find((entry) => entry.id === item.props.nodeId);
-              if (item.props.text !== undefined && node?.content?.text !== item.props.text) {
-                ops.push({ kind: "set-content", nodeId: item.props.nodeId, text: item.props.text });
-              }
-            }
-            if (ops.length) onEdit(ops);
-          }}
-        />
-      </div>
+      <PuckCanvas config={config} formData={data} onEdit={onEdit} />
     </div>
   );
 }

@@ -49,7 +49,13 @@ import {
   type ProviderSettings,
 } from "./lib/provider";
 import { SettingsPopover } from "./components/SettingsPopover";
-import { ProductionWorkbench, type ProductionStatus } from "./components/ProductionWorkbench";
+import type { ProductionStatus } from "./components/ProductionWorkbench";
+import { deferredPanel } from "./components/deferredPanel";
+
+const ProductionWorkbench = deferredPanel(
+  "ProductionWorkbench", "活动页生产", () => import("./components/ProductionWorkbench"),
+);
+const skillArchive = `${import.meta.env.BASE_URL}d2c-agent-workbench-skill.zip`;
 
 type Mode = "d2c" | "i2d" | "production";
 
@@ -744,7 +750,7 @@ export default function App() {
           {mode === "d2c" ? (
             <>
               <button className="button secondary" disabled={running} onClick={() => fileInput.current?.click()}><Upload size={15} />上传 Figma 资产包</button>
-              <a className="button ghost skill-export" href="/d2c-agent-workbench-skill.zip" download="d2c-agent-workbench-skill.zip"><PackageOpen size={15} />导出 D2C Skill</a>
+              <a className="button ghost skill-export" href={skillArchive} download="d2c-agent-workbench-skill.zip"><PackageOpen size={15} />导出 D2C Skill</a>
               <button className="button primary" disabled={running} onClick={startStepDemo}><Play size={15} fill="currentColor" />运行完整演示</button>
             </>
           ) : mode === "production" ? (
@@ -767,7 +773,7 @@ export default function App() {
                 )}
               </button>
               <button className="button secondary" disabled={running} onClick={() => imageInput.current?.click()}><ImageIcon size={15} />上传参考图</button>
-              <a className="button ghost skill-export" href="/d2c-agent-workbench-skill.zip" download="d2c-agent-workbench-skill.zip"><PackageOpen size={15} />导出 D2C Skill</a>
+              <a className="button ghost skill-export" href={skillArchive} download="d2c-agent-workbench-skill.zip"><PackageOpen size={15} />导出 D2C Skill</a>
               <button
                 className="button primary"
                 disabled={running}

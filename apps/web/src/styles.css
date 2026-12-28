@@ -621,6 +621,21 @@ footer { height: 32px; border-top: 1px solid var(--line); padding: 0 24px; displ
 
 /* —— 活动页生产工作台（PRODUCTION 模式）—— */
 .production-workbench { margin: 12px 24px 24px; }
+.panel-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 12px 24px;
+  padding: 32px 16px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 14px;
+}
+.panel-loading[role="alert"] { color: #a43b19; }
 .production-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .production-header h2 { margin: 0; font-size: 18px; letter-spacing: .2px; }
 .production-sub { margin: 4px 0 0; color: #6a6f66; font-size: 12px; }
@@ -795,4 +810,15 @@ footer { height: 32px; border-top: 1px solid var(--line); padding: 0 24px; displ
 .prototype-fields h3 { grid-column: 1 / -1; margin: 0; }
 .prototype-fields input { width: 100%; min-height: 34px; padding: 6px 8px; border: 1px solid #d7dad1; border-radius: 5px; background: #fff; font: inherit; font-size: 12px; }
 .prototype-canvas { max-height: 640px; overflow: auto; }
+.prototype-conflict {
+  width: min(440px, calc(100vw - 32px));
+  color: var(--text);
+  padding: 22px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.prototype-conflict::backdrop { background: rgb(23 26 22 / 36%); }
+.prototype-conflict p { white-space: pre-wrap; font-size: 14px; }
+.prototype-conflict .prototype-panel-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .edit-pending { font-size: 12px; color: #a43b19; background: #fff7f3; border: 1px solid rgba(240, 90, 42, .3); border-radius: 999px; padding: 3px 10px; }

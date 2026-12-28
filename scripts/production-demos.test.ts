@@ -33,8 +33,12 @@ it.each(samples)("%s 的演示包自包含成功实跑、逐步证据、源码�
   }
   const html = readFileSync("apps/web/public/production-previews/index.html", "utf8");
   expect(html).toMatch(/<script[^>]+type="module"/);
-  for (const asset of html.matchAll(/(?:src|href)="(\/production-previews\/assets\/[^"]+)"/g)) {
-    expect(readFileSync(resolve("apps/web/public", asset[1]!.slice(1))).length).toBeGreaterThan(100);
+  const assets = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]!);
+  expect(assets.some((path) => path.endsWith(".js"))).toBe(true);
+  expect(assets.some((path) => path.endsWith(".css"))).toBe(true);
+  for (const asset of assets) {
+    expect(asset).toMatch(/^\.\/assets\/[\w.-]+$/);
+    expect(readFileSync(resolve("apps/web/public/production-previews", asset)).length).toBeGreaterThan(100);
   }
   const render = bundle.artifacts[bundle.run.events.findLast((event: { state: string }) => event.state === "RENDERED").data.artifactId].content;
   const evaluation = bundle.run.events.findLast((event: { state: string }) => event.state === "EVALUATED");

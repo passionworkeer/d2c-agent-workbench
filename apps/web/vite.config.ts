@@ -3,6 +3,8 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react()],
+  // Retry a failed native import against this build's hashed filename.
+  build: { manifest: "bundle-manifest.json" },
   server: {
     proxy: {
       "/api": "http://127.0.0.1:8787",

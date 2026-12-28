@@ -10,7 +10,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const target = resolve(root, "examples/activity-target");
 const demoRoot = resolve(root, "apps/web/public/production-demos");
 const output = resolve(root, "apps/web/public/production-previews");
-const base = "/production-previews/";
+// The iframe can be hosted under any Vite base. Keep its local asset URLs
+// relative to index.html and leave the recorded run's canonical URL intact.
+const base = "./";
 await mkdir(resolve(root, "output"), { recursive: true });
 const staging = await mkdtemp(resolve(root, "output/production-preview-"));
 process.once("exit", () => rmSync(staging, { recursive: true, force: true }));
@@ -47,7 +49,7 @@ for (const [index, sampleId] of samples.entries()) {
   const sourceMap = JSON.parse(entries.find(([path]) => path.endsWith("d2c-source-map.json"))[1]);
   bundle.preview = {
     runId: bundle.run.id, builtAt: new Date().toISOString(),
-    url: `${base}index.html?run=${encodeURIComponent(bundle.run.id)}`,
+    url: `/production-previews/index.html?run=${encodeURIComponent(bundle.run.id)}`,
     nodes: Object.fromEntries(spec.nodes.map((node) => {
       const locator = sourceMap.locators.find((item) => item.nodeId === node.id);
       return [node.id, { name: node.name, role: node.role, ...locator }];

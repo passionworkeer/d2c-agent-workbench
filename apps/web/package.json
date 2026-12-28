@@ -7,6 +7,7 @@
     "build": "node ../../scripts/build-production-previews.mjs && tsc -p tsconfig.json --noEmit && vite build",
     "dev": "node ../../scripts/build-production-previews.mjs && vite --host 127.0.0.1 --port 5173",
     "test": "vitest run",
+    "test:bundle": "pnpm run build && playwright test --config ../../tests/web-bundle/playwright.config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
