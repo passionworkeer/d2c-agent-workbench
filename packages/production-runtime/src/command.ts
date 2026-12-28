@@ -1,5 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
+import { spawnWorker, terminateProcessTree } from "./child-process";
+
+export { terminateProcessTree };
 
 export interface CommandOptions {
   cwd: string;
@@ -59,21 +60,6 @@ export function buildMinimalEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEn
   return { ...env, ...extra };
 }
 
-/** 终止完整进程树；Windows 的 shell/.CMD 子进程不能只 kill 外层 cmd.exe。 */
-export async function terminateProcessTree(child: ChildProcess): Promise<void> {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-  if (process.platform === "win32") {
-    const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-    await once(killer, "close").catch(() => undefined);
-  } else {
-    child.kill("SIGKILL");
-  }
-  await Promise.race([
-    once(child, "close").catch(() => undefined),
-    new Promise((resolve) => setTimeout(resolve, 2_000)),
-  ]);
-}
-
 export async function runAllowedCommand(command: string[], options: CommandOptions): Promise<CommandResult> {
   if (command.length === 0 || !options.allowedCommands.some((allowed) => sameCommand(command, allowed))) {
     throw new Error(`command is not in the explicit allowlist: ${command.join(" ")}`);
@@ -83,7 +69,7 @@ export async function runAllowedCommand(command: string[], options: CommandOptio
   const maxOutputBytes = options.maxOutputBytes ?? 256_000;
   const started = Date.now();
   return new Promise<CommandResult>((resolve, reject) => {
-    const child = spawn(executable, args, {
+    const child = spawnWorker(executable, args, {
       cwd: options.cwd,
       // 默认按白名单裁剪环境变量；调用方显式提供 options.env 时按其值（用于测试隔离环境）
       env: options.env ?? buildMinimalEnv(),
@@ -91,7 +77,6 @@ export async function runAllowedCommand(command: string[], options: CommandOptio
       // 命令必须先通过 allowlist 精确匹配（见上），参数不含用户输入，此处 shell 不会引入注入面。
       shell: process.platform === "win32",
       windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     let stderr: Buffer<ArrayBufferLike> = Buffer.alloc(0);

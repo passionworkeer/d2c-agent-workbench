@@ -1,9 +1,10 @@
-import { spawn, type SpawnOptions } from "node:child_process";
+import type { SpawnOptions } from "node:child_process";
 import { cp, readdir, stat } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import type { RunWorkspace } from "./workspace";
-import { buildMinimalEnv, terminateProcessTree } from "./command";
+import { buildMinimalEnv } from "./command";
+import { spawnWorker, terminateProcessTree } from "./child-process";
 
 // 工作区播种：把目标仓库骨架复制进隔离工作区（忽略 node_modules/.git/dist 等重目录），
 // 之后生成的文件与真实命令都在这份副本上执行，不触碰目标仓库本身。
@@ -66,7 +67,7 @@ export async function startPreviewServer(input: {
   timeoutMs?: number;
 }): Promise<PreviewServerHandle> {
   const executable = input.executable ?? "pnpm";
-  const child = spawn(executable, ["exec", "vite", "preview", "--port", String(input.port), "--strictPort", "--host", "127.0.0.1"], buildPreviewSpawnOptions(input.cwd));
+  const child = spawnWorker(executable, ["exec", "vite", "preview", "--port", String(input.port), "--strictPort", "--host", "127.0.0.1"], buildPreviewSpawnOptions(input.cwd));
   const url = `http://127.0.0.1:${input.port}`;
   let spawnError: Error | undefined;
   let exited = false;

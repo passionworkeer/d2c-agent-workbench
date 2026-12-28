@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { rmSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, resolve, relative, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,6 +13,7 @@ const output = resolve(root, "apps/web/public/production-previews");
 const base = "/production-previews/";
 await mkdir(resolve(root, "output"), { recursive: true });
 const staging = await mkdtemp(resolve(root, "output/production-preview-"));
+process.once("exit", () => rmSync(staging, { recursive: true, force: true }));
 await cp(resolve(target, "src/components"), resolve(staging, "src/components"), { recursive: true });
 const samples = ["commerce-feed", "summer-game-festival", "pet-red-packet"];
 const bundles = [];
@@ -81,7 +83,7 @@ await build({
     }
     return code;
   } }],
-  build: { outDir: output, emptyOutDir: false },
+  build: { outDir: output, emptyOutDir: true },
 });
 // 记录实际参与打包的共享组件版本，预览来源与历史日志分开标注。
 for (const path of await readdir(resolve(staging, "src/components"), { recursive: true })) {
@@ -90,5 +92,9 @@ for (const path of await readdir(resolve(staging, "src/components"), { recursive
   sources[`components/${path.replaceAll("\\", "/")}`] = createHash("sha256").update(content).digest("hex");
 }
 await writeFile(resolve(output, "build-manifest.json"), JSON.stringify({ builtAt: bundles[0].preview.builtAt, runs: bundles.map((bundle) => ({ sampleId: bundle.sampleId, runId: bundle.run.id })), sources }, null, 2));
-for (const bundle of bundles) await writeFile(resolve(demoRoot, `${bundle.sampleId}.json`), JSON.stringify(bundle));
+// A normal dev/build/check rebuilds ignored assets only. Keep the archived run
+// and its timestamp byte-identical unless explicitly recording fresh evidence.
+if (process.argv.includes("--record")) {
+  for (const bundle of bundles) await writeFile(resolve(demoRoot, `${bundle.sampleId}.json`), JSON.stringify(bundle));
+}
 console.log(`已构建三个实跑源码预览：${bundles.map((bundle) => bundle.run.id).join("、")}`);

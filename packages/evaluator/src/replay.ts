@@ -1,7 +1,9 @@
 import {
   evaluationMetricsSchema,
   evaluationReportSchema,
+  type CodeArtifact,
   type ComponentMapping,
+  type StyleRef,
   type EvaluationMetrics,
   type EvaluationReport,
   type UISpec,
@@ -106,7 +108,7 @@ export function compareEvaluations(
 export function summarizeArtifact(
   spec: UISpec,
   mappings: ComponentMapping[],
-  artifact: import("@d2c/codegen").CodeArtifact,
+  artifact: CodeArtifact,
 ): ArtifactStats {
   const styleRefs = artifact.styleRefs;
   const stats: ArtifactStats = {
@@ -149,7 +151,7 @@ export function summarizeArtifact(
 export function evaluateArtifact(
   spec: UISpec,
   mappings: ComponentMapping[],
-  artifact: import("@d2c/codegen").CodeArtifact,
+  artifact: CodeArtifact,
 ): ArtifactEvaluation {
   const stats = summarizeArtifact(spec, mappings, artifact);
   const metrics = metricsFromStats(stats);
@@ -197,7 +199,7 @@ export function metricsFromStats(stats: ArtifactStats): EvaluationMetrics {
 
 // 由 StyleRef 推导 violation 清单（同一类别合并到一条最具代表性的项）。
 export function violationsFromArtifact(
-  styleRefs: import("@d2c/codegen").StyleRef[],
+  styleRefs: StyleRef[],
 ): EvaluationReport["violations"] {
   const out: EvaluationReport["violations"] = [];
   // token:hardcode：spacing gap 通道中第一个已声明但 emit literal 的引用

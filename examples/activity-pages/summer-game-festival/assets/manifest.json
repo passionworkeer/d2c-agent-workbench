@@ -16,6 +16,8 @@
   "assets": [
     {
       "id": "festival-hero-art",
+      "path": "hero-scene.png",
+      "sha256": "ccb7e22a340bb3a1af817ff6add4fc8b84711480e9e024c5e5d19b4b2e35bf40",
       "nodeId": "festival-hero-art",
       "purpose": "hero-scene.png 全幅：夜晚瀑布、人物立绘与艺术标题，已移除可编辑入口和联动标题",
       "alt": "夏日游戏节夜晚瀑布魔法场景主视觉",

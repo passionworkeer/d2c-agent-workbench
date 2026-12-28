@@ -132,6 +132,22 @@ describe("runProductionWorkflow", () => {
     expect(events.find((event) => event.state === "ATTRIBUTED")?.data?.violations).toEqual([violation]);
   });
 
+  it("preserves an evaluated gap when the node is missing from the DOM", async () => {
+    const { workspace, artifacts } = await setup();
+    const missing = { ...layoutViolation, actual: null };
+    const events = await collect(runProductionWorkflow({ ...baseInput, workspace, artifacts }, {
+      inspect: async () => ({ version: "1.0", root: "examples/activity-target", commitHash: "abc123", versionHash: "v1", components: [], tokens: [] }),
+      typecheck: async () => commandOk("typecheck"),
+      build: async () => commandOk("build"),
+      render: async () => renderFake(0),
+      evaluate: async () => ({ outcome: "needs_review", metrics: metrics(86), violations: [missing] }),
+      attribute: () => [],
+    }));
+    expect(events.at(-1)?.state).toBe("NEEDS_REVIEW");
+    expect(events.at(-1)?.data?.remainingViolations).toContain(missing.id);
+    expect(events.some(event => event.state === "REPAIR_APPLIED")).toBe(false);
+  });
+
   it("uses real artifacts for plan, build, render, eval and repair", async () => {
     const { workspace, artifacts } = await setup();
     const reports: ProductionEvaluationReport[] = [
@@ -364,5 +380,46 @@ describe("runProductionWorkflow", () => {
     expect(evidence?.score).toBe(95);
     // 回退摘要不携带模型错误细节（可能包含端点/密钥片段）
     expect(evidence?.summary).not.toContain("sk-secret");
+  });
+});
+
+describe("viewport evidence isolation", () => {
+  async function evaluateViewports(viewports: RenderResult["viewports"]) {
+    const { workspace, artifacts } = await setup();
+    const evaluations: ProductionEvaluationInput[] = [];
+    const events = await collect(runProductionWorkflow({ ...baseInput, workspace, artifacts }, {
+      inspect: async () => ({ version: "1.0", root: "examples/activity-target", commitHash: "abc123", versionHash: "v1", components: [], tokens: [] }),
+      typecheck: async () => commandOk("typecheck"),
+      build: async () => commandOk("build"),
+      render: async () => ({ ...renderFake(0), viewports }),
+      evaluate: async (input) => {
+        evaluations.push(input);
+        return { outcome: "passed", metrics: metrics(95), violations: [] };
+      },
+      attribute: () => [],
+    }));
+    return { events, evaluations };
+  }
+
+  it("does not borrow missing geometry or text from a different viewport", async () => {
+    const desktop = renderFake(0).viewports[0]!;
+    const mobile = { ...desktop, name: "mobile", width: 390, height: 844 };
+    const { evaluations } = await evaluateViewports([mobile, { ...desktop, nodes: {}, texts: {} }]);
+    expect(evaluations[0]!.renderedNodes).toEqual({});
+    expect(evaluations[0]!.text).toEqual({ expected: ["夏日好物节"], actual: [""] });
+  });
+
+  it("uses the correct viewport height when two screenshots have the same width", async () => {
+    const desktop = renderFake(0).viewports[0]!;
+    const shorter = { ...desktop, name: "short", height: 700 };
+    const { evaluations } = await evaluateViewports([shorter, { ...desktop, texts: { "hero-title": "错别字" } }]);
+    expect(evaluations[0]!.text.actual).toEqual(["错别字"]);
+  });
+
+  it("never evaluates or repairs the wrong screenshot when the canonical viewport was not captured", async () => {
+    const mobile = { ...renderFake(0).viewports[0]!, name: "mobile", width: 390, height: 844 };
+    const { events, evaluations } = await evaluateViewports([mobile]);
+    expect(evaluations).toHaveLength(0);
+    expect(events.at(-1)?.state).toBe("FAILED");
   });
 });

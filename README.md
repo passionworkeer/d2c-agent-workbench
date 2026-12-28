@@ -50,7 +50,7 @@
 - **Puck 可编辑原型与 Figma 导出**：ActivitySpec ↔ Puck 双向适配（完整节点进入编辑器，编辑发出类型化 SpecEditOp，运行前修改会进入本轮生成）；工作台可直接下载 `buildFigmaImportBundle` 产出的 html-to-figma 兼容节点 JSON，并保留 `pluginData.d2cNodeId`。插件端实际导入仍需在真实 Figma 环境验证。
 - **三个真实手机活动页（压轴样例）**：三张真实移动端截图（快手商城信息流 / 夏日游戏节任务页 / 养萌宠红包养成页）经「方案 C 混合重建」落为 `examples/activity-pages/` fixture——原图作整页图集素材 + 语义化 React 组件重建导航 / 任务 / 奖励区，本地演示交互不接真实后台；样例带参考图缩略图并明示「390px 手机端 · 高保真整页还原」，E2E 从渲染 Artifact 的真实几何对照 spec sourceBox 逐节点复核（3% 容差）。
 - **语义评审证据（MiniMax 实时 / 基准回退）**：评测闭环接 MiniMax 双图语义评审（spec 文本 + 渲染截图 → 布局 / 文案 / 视觉 / 任务链路四维子分 + 区域化 issues）；未配 key 或调用失败时如实回退服务端注册基准分并标 `provider=registered-fallback`，证据随 run 持久化、重启可查，工作台「评测分构成」面板展开四维子分与 issues 列表。
-- **Figma 自包含导入包 v2**：`buildFigmaImportBundle` 产出 version 2.0 导入包——顶层 viewport、节点 layout（Auto Layout 方向 / gap / padding）、素材 base64 随包携带（真实样例即整页图集原图）、图节点 `imageCrop` 按 `spec.assets[].evidence[].region` ÷ 嵌入图集固有像素尺寸归一化（exporter 自解析 JPEG SOF 段得图集尺寸，黄金样例走 sourceBox÷viewport 回落）、填色按「Playwright 实测 → `spec.visual`」兜底（无渲染证据的预生成/闭环前下载也带正确颜色 + 半透明 opacity）、节点 x/y 为页面绝对坐标（与 spec sourceBox 一致，插件端按父级页面原点换算为 Figma 父级相对）、缺渲染证据的节点进 `degradations` 如实降级。
+- **Figma 自包含导入包 v2**：`buildFigmaImportBundle` 产出 version 2.0 导入包——顶层 viewport、节点 layout（Auto Layout 方向 / gap / padding）、素材 base64 随包携带（整页图集 JPG，以及夏日游戏节和养萌宠红包去掉可编辑控件的独立 PNG）、图节点 `imageCrop` 按 `spec.assets[].evidence[].region` ÷ 嵌入图集固有像素尺寸归一化（exporter 自解析 JPEG SOF 段得图集尺寸，黄金样例走 sourceBox÷viewport 回落）、填色按「Playwright 实测 → `spec.visual`」兜底（无渲染证据的预生成/闭环前下载也带正确颜色 + 半透明 opacity）、节点 x/y 为页面绝对坐标（与 spec sourceBox 一致，插件端按父级页面原点换算为 Figma 父级相对）、缺渲染证据的节点进 `degradations` 如实降级。
 - **Figma 离线导入插件**：`apps/figma-importer-plugin` 零运行时依赖，手写结构校验（不用 zod），把导入包在真实 Figma 里重建为 Frame / Text / Rectangle / Image（crop 矩阵），`pluginData.d2cNodeId` 保留稳定 Node ID；`networkAccess.allowedDomains` 为空——**不联网、不读取任何令牌**。三份预生成导入包在 `examples/activity-pages/<样例>/figma-import.json`（生成时即用插件同款解析器校验）。插件在真实 Figma 桌面端的人工导入验证仍待完成。
 - **Run 报告下载**：闭环完成后一键下载 `production-run-<id>-report.json`——含完整事件流（每步 Artifact 引用）、终局分数、评测分构成、文本证据、违规清单与双视口逐节点几何，把「每一步可追溯」变成可带走的结构化证据链（与 D2C 模式的报告同一惯例，不含任何密钥）。
 5 个黄金样例：`campaign`（主视觉页）与 `summer-form`（表单页）是演示骨架，`campaign` 内置一处可修复的 Hero 间距问题（目标仓库骨架 `padding-left: 48px` vs 参考稿 hero x=0）：首轮评测产出 `layout:hero` P1，局部修复仅改生成的 Campaign CSS，复评后状态 `COMPLETED`、终局分数 ≥90。另外 3 个是真实手机截图样例（`commerce-feed` / `summer-game-festival` / `pet-red-packet`），目标仓库对应组件以 fixture spec 为单一事实源构建（`real-pages.test` 钉死逐节点文本一致），E2E 跑完整生产闭环并复核 390px 整页几何。
@@ -60,7 +60,8 @@
 ## 3 分钟快速演示（面试动线）
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
+pnpm exec playwright install chromium --only-shell  # 重新执行生产闭环时使用
 pnpm dev          # 同时启动前端 5173 与 API 8787
 ```
 
@@ -68,7 +69,18 @@ pnpm dev          # 同时启动前端 5173 与 API 8787
 
 1. **D2C（秒开）**：点「运行完整演示」→ 72→94 评测修复闭环，浏览器内确定性管线，零外部依赖；完成后点「导出 D2C Skill」带走可迁移到其它 Agent 的方法包（离线 ZIP）
 2. **I2D**：切「参考图 → 设计稿」→ 自动播放 → （可选）填 key 接真视觉模型
-3. **PRODUCTION（压轴，~20s）**：切「活动页生产」→ 载入黄金样例 → 运行生产闭环 → 真实 install/typecheck/vite build/Playwright 渲染/评测/局部修复 → COMPLETED 93+ 分，工作台「评测分构成」面板显示每个证据项的可用性与具体分；切换第二个样例（表单页）再跑 → 不同分数与不同修复文件（评分非硬编码）；再切三个真实截图样例（快手商城 / 夏日游戏节 / 养萌宠红包，带缩略图）→ 同一闭环跑 390px 手机端整页，实测 75-80 分过服务端声明的验收门槛（70，照片重采样 + 语义重建导航的像素对比天花板所致）、零横向溢出——分数诚实展示，门槛是服务端 Profile 按样例声明的显式参数
+3. **PRODUCTION** 选择快手商城、夏日游戏节或养萌宠红包，点「运行 Mock 演示」回看存档，或点「运行生产闭环」重新执行安装、构建、渲染和评测。存档保留运行当时的结果。新运行使用当前代码和服务端样例门槛，耗时取决于依赖安装和构建。主视觉页与表单页仍作为底层回归样例。
+
+前端启动和构建会自动从三个已保存的源码快照编译交互预览。`pnpm demo:check` 可独立重建并校验预览，无需启动服务。`pnpm demo:record` 会重新录制并改写存档，仅在确实需要刷新历史样例时执行。
+
+`pnpm test` 对比离线 Figma 导入包和已提交样例，默认不会改写这些文件。编辑样例后要刷新三个导入包，可在仓库根目录显式运行下列命令并核对 diff。
+
+```bash
+D2C_RECORD_FIGMA=1 pnpm --filter @d2c/figma-importer-plugin test -- src/generate-bundles.test.ts
+```
+
+新运行以宽高匹配的基准视口进行截图、节点几何和文本对比。任一视口水平溢出仍会阻止通过。缺少基准视口会停止评测，缺少参考几何、有效像素统计或语义评分会显示缺口并阻止通过。对比长页时按比例统一宽度，尾部多出的行也计入差异。
+
 完整话术见 `docs/demo-script.md`（含 3 分钟版七个亮点）。
 
 面试前彩排：`pnpm dev` 起服务后另开终端跑 `node scripts/demo-rehearsal.mjs`——按演示顺序自动走完三条链路（含快手商城真实样例段），逐步截图 + 计时（全链路约 45s）并断言关键结果（如真实样例实测分必须落在 75-80 诚实区间）；产物在 `.data/demo-rehearsal/`，可肉眼过一遍截图确认视觉状态。
@@ -78,7 +90,7 @@ pnpm dev          # 同时启动前端 5173 与 API 8787
 环境要求：Node.js 22+、pnpm 11+。
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm --filter @d2c/web dev
 ```
 
@@ -97,16 +109,14 @@ Compress-Archive -Path .\examples\figma-bundles\product-grid\* -DestinationPath 
 ## 验证
 
 ```bash
+pnpm exec playwright install chromium --only-shell
 pnpm typecheck
 pnpm test
 pnpm build
-pnpm exec playwright install chromium
 pnpm e2e
 ```
 
-> 跑 `pnpm e2e` 前先停掉本地 `pnpm dev`：Playwright 会复用已运行的 dev 服务
-> （`reuseExistingServer`），旧进程可能载着过期代码导致诡异失败；生产闭环测试
-> 与 demo 用例已配置串行（`workers: 1`），全套约 30 秒。
+> 跑 `pnpm e2e` 前请确认 5173 和 8787 两个端口空闲。Playwright 会启动独立的前端和 API，等两者都就绪才串行运行测试。首次安装目标项目依赖可能需要数分钟。
 
 ## LLM 设置（可选）
 
@@ -196,7 +206,7 @@ FigmaPatchPanel ── POST /api/figma/patch (X-Figma-Token) ──→ Figma RES
 | `apps/web` | 单列分区块 Agent 工作台、SpecRenderer、TraceFeed（轨迹分组）、DiffView、ChatPanel、SettingsPopover、FigmaPatchPanel |
 | `examples/figma-bundles/product-grid` | 主 fixture：4 张商品卡 + 5 SDS 组件实例 + 12 typography |
 | `examples/figma-bundles/form-page` | 第二 fixture：表单 + Input + Checkbox（未映射）+ Button |
-| `examples/activity-pages` | 5 个黄金样例 fixture：campaign / summer-form 演示骨架 + 三个真实手机截图样例（activity-spec.json + 整页图集 reference.jpg + 预生成 figma-import.json） |
+| `examples/activity-pages` | 5 个黄金样例 fixture：campaign / summer-form 演示骨架 + 三个真实手机截图样例（activity-spec.json + 整页图集 reference.jpg + 独立场景素材 + 预生成 figma-import.json） |
 | `examples/sample-design-system` | 企业设计系统样本：6 个真 React 组件 + Storybook + Code Connect，供 asset-indexer 扫描 |
 | `scripts/consistency.test.ts` | 浏览器本地真实执行 ≡ 服务端 SSE，逐字段 deepEqual |
 

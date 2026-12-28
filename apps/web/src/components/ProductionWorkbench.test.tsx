@@ -494,6 +494,21 @@ describe("ProductionWorkbench", () => {
     expect(breakdown.textContent).toContain("92.4");
   });
 
+  it("can display a run with missing reference geometry", async () => {
+    const user = userEvent.setup();
+    const metrics = { ...evaluationMetrics, visual: { ...evaluationMetrics.visual, layoutGeometry: null } };
+    apiMocks.subscribeToProductionRun.mockImplementationOnce((_id: string, onEvent: (item: TraceEvent) => void) => {
+      onEvent(event("EVALUATED", "评测完成", { metrics }));
+      return () => undefined;
+    });
+    render(<ProductionWorkbench />);
+    await user.click(screen.getByRole("button", { name: "载入黄金样例" }));
+    await user.click(screen.getByRole("button", { name: "运行生产闭环" }));
+    const breakdown = await screen.findByTestId("eval-breakdown");
+    expect(breakdown.textContent).toContain("缺参考几何");
+    expect(breakdown.textContent).not.toContain("92.4");
+  });
+
   it("renders text evidence row-by-row so textConsistency 100 is grounded in spec vs render", async () => {
     const user = userEvent.setup();
     render(<ProductionWorkbench />);

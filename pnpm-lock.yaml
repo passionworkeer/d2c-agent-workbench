@@ -256,9 +256,6 @@ importers:
 
   packages/evaluator:
     dependencies:
-      '@d2c/codegen':
-        specifier: workspace:*
-        version: link:../codegen
       '@d2c/contracts':
         specifier: workspace:*
         version: link:../contracts

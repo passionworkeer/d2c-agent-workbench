@@ -23,6 +23,19 @@ export interface FigmaImportAsset {
   path?: string;
 }
 
+/** Preserve disk bundle IDs and order when packaging the same spec in a browser. */
+export function figmaAssetSources(spec: ActivitySpec) {
+  const sources = new Map<string, { id: string; path: string; mimeType: string }>();
+  for (const { path, mimeType } of spec.assets) {
+    const previous = sources.get(path);
+    if (previous && previous.mimeType !== mimeType) throw new Error(`素材格式不一致：${path}`);
+    if (previous) continue;
+    const id = path === "reference.jpg" ? "reference" : `scene-${sources.size}`;
+    sources.set(path, { id, path, mimeType });
+  }
+  return [...sources.values()];
+}
+
 /** 图片裁切区域：0-1 归一化，相对被引用图片自身尺寸 */
 export interface FigmaImageCrop {
   x: number;

@@ -13,7 +13,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@d2c/codegen": "workspace:*",
     "@d2c/contracts": "workspace:*",
     "jimp": "^1.6.1",
     "looks-same": "^10.0.1"

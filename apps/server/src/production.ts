@@ -76,6 +76,20 @@ type RunListener = (event: TraceEvent) => void;
 const TERMINAL_STATES = new Set<string>(["COMPLETED", "FAILED", "NEEDS_REVIEW"]);
 const MAX_RUNS = 50;
 
+// Startup readdir order does not imply creation order. Protect active work
+// and writes already in flight, then retry trimming on terminal publication.
+export function historyEvictions(
+  records: ReadonlyMap<string, { run: Pick<ProductionRun, "createdAt" | "status"> }>,
+  pending: ReadonlyMap<string, unknown>,
+): string[] {
+  if (records.size <= MAX_RUNS) return [];
+  return [...records.entries()]
+    .filter(([id, record]) => record.run.status !== "running" && !pending.has(id))
+    .sort(([a, left], [b, right]) => left.run.createdAt.localeCompare(right.run.createdAt) || a.localeCompare(b))
+    .slice(0, records.size - MAX_RUNS)
+    .map(([id]) => id);
+}
+
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
 function isInside(root: string, candidate: string): boolean {
@@ -106,8 +120,22 @@ export function registerProductionRoutes(app: FastifyInstance, options: Producti
   const listeners = new Map<string, Set<RunListener>>();
   const persistChains = new Map<string, Promise<void>>();
 
+  async function trimHistory() {
+    const expired = historyEvictions(records, persistChains);
+    // Remove each record before awaiting I/O, so overlapping requests
+    // cannot start a repair or evict the same directory a second time.
+    for (const id of expired) {
+      records.delete(id);
+      listeners.delete(id);
+    }
+    for (const id of expired) {
+      for (const folder of ["workspaces", "artifacts", "renders", "runs"]) {
+        await rm(join(dataRoot, folder, id), { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  }
+
   // 启动重载：把历史 run 的元数据读回内存（只读状态；无工作区，repair 会如实 409）
-  const reloadedRuns: Array<{ id: string; createdAt: string }> = [];
   const historyReady = (async () => {
     try {
       const runsDirectory = join(dataRoot, "runs");
@@ -136,13 +164,12 @@ export function registerProductionRoutes(app: FastifyInstance, options: Producti
             assetSourceRoot: parsed.assetSourceRoot ?? "",
             referenceScreenshot: parsed.referenceScreenshot ?? "",
             ...(parsed.semanticReviewScore !== undefined ? { semanticReviewScore: parsed.semanticReviewScore } : {}),
-          ...(parsed.sourceFile ? { sourceFile: parsed.sourceFile } : {}),
+            ...(parsed.sourceFile ? { sourceFile: parsed.sourceFile } : {}),
             ...(parsed.latestEvaluation ? { latestEvaluation: productionMetricsSchema.parse(parsed.latestEvaluation) } : {}),
             ...(parsed.latestTextEvidence ? { latestTextEvidence: parsed.latestTextEvidence as { expected: string[]; actual: string[] } } : {}),
             ...(parsed.latestSemanticReview ? { latestSemanticReview: semanticReviewEvidenceSchema.parse(parsed.latestSemanticReview) } : {}),
             ...(parsed.specEdited ? { specEdited: true } : {}),
           });
-          reloadedRuns.push({ id, createdAt: run.createdAt });
         } catch {
           // 单个损坏的 run.json 跳过，不阻塞其余重载
         }
@@ -152,27 +179,15 @@ export function registerProductionRoutes(app: FastifyInstance, options: Producti
       // artifacts/ 与 renders/，清工作区不影响任何查询；正在执行的 run 在 records 里
       // 携带 workspace 引用，天然被豁免。warm/ 预热目录不在此列。
       const workspacesRoot = join(dataRoot, "workspaces");
-      const referenced = new Set([...records.values()].filter((record) => record.workspace).map((record) => record.workspace!.root));
+      const referenced = new Set([...records.values()].filter((record) => record.workspace).map((record) => resolve(record.workspace!.root)));
       const workspaceEntries = await readdir(workspacesRoot).catch(() => [] as string[]);
       for (const entry of workspaceEntries) {
         const candidate = resolve(workspacesRoot, entry);
-        if (![...referenced].some((root) => resolve(root) === candidate)) {
+        if (!referenced.has(candidate)) {
           await rm(candidate, { recursive: true, force: true }).catch(() => undefined);
         }
       }
-      // 磁盘 run 记录同样封顶：内存 records 上限 MAX_RUNS，磁盘无界增长会让 runs/ 越积越多。
-      // 与内存同水位——按 createdAt 淘汰最旧的整目录（元数据 + 渲染证据一并清理），
-      // artifacts/<id> 与 renders/<id> 必须同步删，否则 MAX_RUNS 形同虚设。
-      if (reloadedRuns.length > MAX_RUNS) {
-        const evict = [...reloadedRuns].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(0, reloadedRuns.length - MAX_RUNS);
-        for (const { id } of evict) {
-          records.delete(id);
-          listeners.delete(id);
-          await rm(join(dataRoot, "artifacts", id), { recursive: true, force: true }).catch(() => undefined);
-          await rm(join(dataRoot, "renders", id), { recursive: true, force: true }).catch(() => undefined);
-          await rm(join(dataRoot, "runs", id), { recursive: true, force: true }).catch(() => undefined);
-        }
-      }
+      await trimHistory();
     } catch {
       // 重载失败不影响新 run 的创建
     }
@@ -211,6 +226,29 @@ export function registerProductionRoutes(app: FastifyInstance, options: Producti
       await current;
     } finally {
       if (persistChains.get(record.run.id) === current) persistChains.delete(record.run.id);
+    }
+  }
+
+  async function initializeRun(record: ProductionRunRecord) {
+    const { id } = record.run;
+    const reserved: string[] = [];
+    try {
+      // Reserve leaf directories exclusively. A failed write or an ID
+      // collision must leave older runs untouched.
+      for (const folder of ["workspaces", "artifacts", "runs"]) {
+        const parent = join(dataRoot, folder);
+        const directory = join(parent, id);
+        await mkdir(parent, { recursive: true });
+        await mkdir(directory);
+        reserved.push(directory);
+      }
+      record.workspace = await RunWorkspace.create(join(dataRoot, "workspaces", id), record.profile);
+      record.artifactStore = await FileArtifactStore.create(join(dataRoot, "artifacts"), id);
+      await persistRun(record);
+      return record.artifactStore;
+    } catch (error) {
+      await Promise.allSettled(reserved.map(directory => rm(directory, { recursive: true, force: true })));
+      throw error;
     }
   }
 
@@ -272,6 +310,7 @@ export function registerProductionRoutes(app: FastifyInstance, options: Producti
     }
     for (const listener of listeners.get(record.run.id) ?? []) listener(event);
     await persistRun(record);
+    if (TERMINAL_STATES.has(event.state)) await trimHistory();
   }
 
   async function startWorkflow(record: ProductionRunRecord, reuseGenerated: boolean): Promise<void> {
@@ -448,23 +487,11 @@ export function registerProductionRoutes(app: FastifyInstance, options: Producti
         semanticReviewScore: registration.semanticReviewScore,
         ...(registration.sourceFile ? { sourceFile: registration.sourceFile } : {}),
       };
+      const artifactStore = await initializeRun(record);
+      // A failed initial write must not create a permanently "running"
+      // record or evict a recoverable run from a full history.
       records.set(id, record);
-      while (records.size > MAX_RUNS) {
-        const oldest = records.keys().next().value;
-        if (oldest === undefined) break;
-        records.delete(oldest);
-        listeners.delete(oldest);
-        // 同步清理 artifacts/<id> 与 renders/<id>，避免磁盘随内存淘汰遗留孤儿目录
-        await rm(join(dataRoot, "artifacts", oldest), { recursive: true, force: true }).catch(() => undefined);
-        await rm(join(dataRoot, "renders", oldest), { recursive: true, force: true }).catch(() => undefined);
-        await rm(join(dataRoot, "runs", oldest), { recursive: true, force: true }).catch(() => undefined);
-      }
-
-      const workspace = await RunWorkspace.create(join(dataRoot, "workspaces", id), profile);
-      const artifactStore = await FileArtifactStore.create(join(dataRoot, "artifacts"), id);
-      record.workspace = workspace;
-      record.artifactStore = artifactStore;
-      await persistRun(record);
+      await trimHistory();
       // 记录每个 artifact 的 id→path，GET /artifacts/:id 用
       const originalWriteJson = artifactStore.writeJson.bind(artifactStore);
       artifactStore.writeJson = async (kind: string, name: string, value: unknown) => {
@@ -499,7 +526,7 @@ export function registerProductionRoutes(app: FastifyInstance, options: Producti
     if (!record) return reply.code(404).send({ code: "RUN_NOT_FOUND", message: "Run not found" });
     // 终态已写入内存时，等待同一 run 的落盘链结束；否则客户端紧接着重启服务会把磁盘中的 running 快照改判 failed。
     if (record.run.status !== "running") await (persistChains.get(record.run.id) ?? Promise.resolve()).catch(() => undefined);
-// referenceNodes 是服务端校验过的保真契约：详情响应透传给工作台与 E2E 复核
+    // referenceNodes 是服务端校验过的保真契约：详情响应透传给工作台与 E2E 复核
     return { ...record.run, sampleId: record.sampleId, events: record.events, mappings: record.mappings, profile: record.profile, referenceNodes: record.referenceNodes, ...(record.latestEvaluation ? { latestEvaluation: record.latestEvaluation } : {}), ...(record.latestTextEvidence ? { latestTextEvidence: record.latestTextEvidence } : {}), ...(record.latestSemanticReview ? { latestSemanticReview: record.latestSemanticReview } : {}) };
   });
 

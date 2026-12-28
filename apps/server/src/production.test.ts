@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import { activitySpecSchema, type ActivitySpec, type TargetProjectProfile } from
 import type { RenderResult } from "@d2c/production-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app";
+import { historyEvictions } from "./production";
 
 const runJsonRenameGate = vi.hoisted(() => {
   let blockNextRunJsonRename = false;
@@ -132,6 +133,35 @@ async function waitTerminal(app: ReturnType<typeof buildApp>, runId: string) {
   }
   throw new Error("run did not reach terminal state in time");
 }
+
+describe("production history retention", () => {
+  it("does not list an unstartable run after its initial persistence fails", async () => {
+    const { app, dataRoot } = await createApp();
+    await app.ready();
+    try {
+      await writeFile(join(dataRoot, "runs"), "not a directory");
+      const created = await app.inject({ method: "POST", url: "/api/production/runs", payload });
+      expect(created.statusCode).toBe(500);
+      const history = await app.inject({ method: "GET", url: "/api/production/runs" });
+      expect(history.json().runs).toEqual([]);
+      expect(await readdir(join(dataRoot, "workspaces"))).toEqual([]);
+      expect(await readdir(join(dataRoot, "artifacts"))).toEqual([]);
+      expect(await readFile(join(dataRoot, "runs"), "utf8")).toBe("not a directory");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps active runs and pending writes, pruning by creation time instead of insertion order", () => {
+    const records = new Map(Array.from({ length: 52 }, (_, offset) => {
+      const index = 51 - offset;
+      const status: "running" | "completed" = index === 0 ? "running" : "completed";
+      return [String(index), { run: { status, createdAt: new Date(index).toISOString() } }] as const;
+    }));
+    expect(historyEvictions(records, new Map([["1", Promise.resolve()]]))).toEqual(["2", "3"]);
+    expect(historyEvictions(records, new Map())).toEqual(["1", "2"]);
+  });
+});
 
 describe("production routes", () => {
   it("waits for a terminal run's pending persistence before returning its detail", async () => {

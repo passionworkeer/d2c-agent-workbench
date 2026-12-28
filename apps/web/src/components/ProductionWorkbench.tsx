@@ -404,8 +404,9 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
     setFigmaExportError(null);
     try {
       const embedded = await loadEmbeddedAssets(selectedSampleId ?? editableSpec.page.id);
-      const desktop = viewports.find((viewport) => viewport.width >= 1024) ?? viewports[0];
-      downloadJson(buildFigmaImportBundle(editableSpec, desktop?.nodes ?? {}, embedded), `${editableSpec.page.id}-figma-import.json`);
+      const { width, height } = editableSpec.page.canonicalViewport;
+      const canonical = viewports.find(viewport => viewport.width === width && viewport.height === height);
+      downloadJson(buildFigmaImportBundle(editableSpec, canonical?.nodes ?? {}, embedded), `${editableSpec.page.id}-figma-import.json`);
     } catch (cause) {
       setFigmaExportError(cause instanceof Error ? cause.message : "导入包生成失败");
     } finally {
@@ -537,8 +538,8 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
             <tbody>
               <tr>
                 <td>layoutGeometry（节点几何 vs 参考）</td>
-                <td>{latestMetrics.visual.layoutGeometry.toFixed(1)}</td>
-                <td className="ok">有证据</td>
+                <td>{latestMetrics.visual.layoutGeometry?.toFixed(1) ?? "—"}</td>
+                <td className={latestMetrics.visual.layoutGeometry === null ? "gap" : "ok"}>{latestMetrics.visual.layoutGeometry === null ? "缺参考几何" : "有证据"}</td>
                 <td>buildSuccess（typecheck + build + 运行时）</td>
                 <td>{latestMetrics.engineering.buildSuccess.toFixed(0)}</td>
               </tr>
@@ -559,7 +560,7 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
               <tr>
                 <td>colorEffects（perceptual + geometry）</td>
                 <td>{latestMetrics.visual.colorEffects === null ? "—" : latestMetrics.visual.colorEffects.toFixed(1)}</td>
-                <td className={latestMetrics.visual.colorEffectsAvailable ? "ok" : "gap"}>{latestMetrics.visual.colorEffectsAvailable ? "有证据" : "依赖 perceptualDiff"}</td>
+                <td className={latestMetrics.visual.colorEffectsAvailable ? "ok" : "gap"}>{latestMetrics.visual.colorEffectsAvailable ? "有证据" : "依赖 perceptualDiff 和 layoutGeometry"}</td>
                 <td>structuralAbsoluteRatio / semanticHtml / accessibility / codeComplexity</td>
                 <td>{latestMetrics.engineering.structuralAbsoluteRatio.toFixed(0)} / {latestMetrics.engineering.semanticHtml.toFixed(0)} / {latestMetrics.engineering.accessibility.toFixed(0)} / {latestMetrics.engineering.codeComplexity.toFixed(0)}</td>
               </tr>
@@ -707,7 +708,10 @@ export function ProductionWorkbench({ onStatusChange }: { onStatusChange?: (stat
                 onClick={() => void downloadFigmaBundle()}
               >{figmaExporting ? "生成导入包中…" : "下载 Figma 导入包"}</button>
               {figmaExportError && (
-                <span className="figma-export-error" data-testid="figma-export-error">素材加载失败，Figma 导入包不可用：{figmaExportError}</span>
+                <span className="figma-export-error" data-testid="figma-export-error">
+                  素材加载失败，Figma 导入包不可用：{figmaExportError}
+                  <button className="button secondary" disabled={running || figmaExporting} onClick={() => void downloadFigmaBundle()}>重新加载素材</button>
+                </span>
               )}
             </div>
           </div>

@@ -107,7 +107,8 @@ describe("evaluateProductionRun", () => {
     const { image: _img, text: _text, semanticReviewScore: _sr, ...rest } = baseInput as { image?: unknown; text?: unknown; semanticReviewScore?: number } & typeof baseInput;
     const report = evaluateProductionRun({ ...rest, text: { expected: [], actual: [] }, image: { differentPixels: 0, totalPixels: 0, diffClusters: [] } });
     const availableWeight = .20 + .10 + .10; // layoutGeometry + designQuality + asset
-    const expected = report.metrics.visual.layoutGeometry * (.20 / availableWeight)
+    expect(report.metrics.visual.layoutGeometry).not.toBeNull();
+    const expected = report.metrics.visual.layoutGeometry! * (.20 / availableWeight)
       + (report.metrics.visual.designQuality ?? 0) * (.10 / availableWeight)
       + (report.metrics.visual.assetConsistency ?? 0) * (.10 / availableWeight);
     expect(report.metrics.visualScore).toBeCloseTo(expected, 1);
@@ -262,6 +263,15 @@ describe("compareImageArtifacts 尺寸归一化", () => {
     expect(result.differentPixels / result.totalPixels).toBeLessThan(0.05);
   });
 
+  it("keeps native large canvases under the pixel budget without upscaling", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "d2c-native-"));
+    imageRoots.push(dir);
+    const image = join(dir, "wide.png");
+    await writeFile(image, await twoToneImage(5000, 2));
+    await expect(compareImageArtifacts(image, image)).resolves.toMatchObject({ equal: true, totalPixels: 10_000 });
+    await expect(compareImageArtifacts(image, image, { normalizeWidth: 0 })).rejects.toThrow(/normalizeWidth/);
+  });
+
   it("拒绝非法的 normalizeWidth", async () => {
     const dir = await mkdtemp(join(tmpdir(), "d2c-imgnorm-"));
     imageRoots.push(dir);
@@ -271,5 +281,55 @@ describe("compareImageArtifacts 尺寸归一化", () => {
     await writeFile(renderPath, await twoToneImage(200, 100));
     await expect(compareImageArtifacts(referencePath, renderPath, { normalizeWidth: 0 })).rejects.toThrow(/normalizeWidth/);
     await expect(compareImageArtifacts(referencePath, renderPath, { normalizeWidth: 999_999 })).rejects.toThrow(/normalizeWidth/);
+  });
+});
+
+describe("production evidence boundaries", () => {
+  it("does not report perfect geometry when there are no reference nodes", () => {
+    const report = evaluateProductionRun({ ...baseInput, referenceNodes: {} });
+    expect(report.metrics.visual.layoutGeometry).toBeNull();
+    expect(report.metrics.visual.colorEffects).toBeNull();
+    expect(report.metrics.visual.colorEffectsAvailable).toBe(false);
+    expect(report.violations).toContainEqual(expect.objectContaining({ id: "evidence:geometry-missing", severity: "P1" }));
+    expect(report.outcome).not.toBe("passed");
+  });
+
+  it.each([
+    { differentPixels: -1, totalPixels: 100 },
+    { differentPixels: 101, totalPixels: 100 },
+    { differentPixels: 50, totalPixels: Infinity },
+  ])("keeps invalid pixel counts out of the weighted score: %j", (image) => {
+    const report = evaluateProductionRun({ ...baseInput, image: { ...image, diffClusters: [] } });
+    expect(report.metrics.visual.perceptualDiff).toBeNull();
+    expect(report.metrics.visual.perceptualDiffAvailable).toBe(false);
+    expect(report.outcome).not.toBe("passed");
+  });
+
+  it("detects extra rendered text even if the expected prefix matched", () => {
+    const report = evaluateProductionRun({ ...baseInput, text: { expected: ["Start"], actual: ["Start", "Other"] } });
+    expect(report.metrics.visual.textConsistency).toBe(50);
+    expect(report.outcome).not.toBe("passed");
+  });
+
+  it.each([[20, 10], [10, 20]])("counts unmatched rows for reference height %i and rendered height %i", async (refHeight, height) => {
+    const dir = await mkdtemp(join(tmpdir(), "d2c-height-"));
+    imageRoots.push(dir);
+    const solid = (h: number) => new Jimp({ width: 30, height: h, color: 0xff0000ff }).getBuffer("image/png");
+    await writeFile(join(dir, "ref.png"), await solid(refHeight));
+    await writeFile(join(dir, "current.png"), await solid(height));
+    const result = await compareImageArtifacts(join(dir, "ref.png"), join(dir, "current.png"));
+    expect(result).toMatchObject({ equal: false, totalPixels: 600, differentPixels: 300 });
+    expect(result.diffClusters).toContainEqual({ left: 0, top: 10, right: 29, bottom: 19 });
+    expect(result.diffBounds).toEqual({ left: 0, top: 10, right: 29, bottom: 19 });
+  });
+
+  it("resizes both images to the requested comparison width and preserves aspect ratio", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "d2c-width-"));
+    imageRoots.push(dir);
+    const solid = (w: number) => new Jimp({ width: w, height: w, color: 0x116699ff }).getBuffer("image/png");
+    await writeFile(join(dir, "ref.png"), await solid(120));
+    await writeFile(join(dir, "current.png"), await solid(90));
+    const result = await compareImageArtifacts(join(dir, "ref.png"), join(dir, "current.png"), { normalizeWidth: 60 });
+    expect(result).toMatchObject({ equal: true, totalPixels: 3600, differentPixels: 0 });
   });
 });

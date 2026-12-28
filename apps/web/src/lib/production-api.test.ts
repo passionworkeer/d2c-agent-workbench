@@ -1,3 +1,4 @@
+import { buildFigmaImportBundle } from "@d2c/figma-patcher";
 import { activitySpecSchema, assetCropSchema, type ActivitySpec } from "@d2c/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import campaignSpecJson from "../../../../examples/activity-pages/campaign/activity-spec.json?raw";
@@ -45,10 +46,11 @@ describe("GOLDEN_SAMPLES", () => {
     const disk: Record<string, { spec: string; profile: string }> = {
       campaign: { spec: campaignSpecJson, profile: campaignProfileJson },
       "summer-form": { spec: summerFormSpecJson, profile: summerFormProfileJson },
+      ...realFixtureSource,
     };
     for (const sample of GOLDEN_SAMPLES) {
       const fixture = disk[sample.id];
-      if (!fixture) continue;
+      if (!fixture) throw new Error(`Missing disk fixture for ${sample.id}`);
       expect(JSON.parse(fixture.spec), `${sample.id}: examples spec 与内嵌样例漂移`).toEqual(sample.payload.spec);
       expect(JSON.parse(fixture.profile).repositoryPath, `${sample.id}: examples profile 与注册目标仓库漂移`).toEqual(sample.targetRepository);
     }
@@ -164,6 +166,28 @@ describe("loadEmbeddedAssets", () => {
     const assets = await loadEmbeddedAssets("commerce-feed");
     expect(assets).toEqual([{ id: "reference", path: "reference.jpg", mimeType: "image/jpeg", data: "AQID" }]);
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["summer-game-festival", "hero-scene.png"],
+    ["pet-red-packet", "stage-scene.png"],
+  ] as const)("embeds every distinct source for %s once", async (sampleId, scene) => {
+    const fetchMock = vi.fn(async (url: string) => ({
+      ok: true,
+      blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: url.includes(".png") ? "image/png" : "image/jpeg" }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const assets = await loadEmbeddedAssets(sampleId);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(assets.map(asset => asset.path).sort()).toEqual(["reference.jpg", scene].sort());
+    const sample = GOLDEN_SAMPLES.find(item => item.id === sampleId)!;
+    const bundle = buildFigmaImportBundle(sample.payload.spec, {}, assets);
+    expect(bundle.assets).toEqual(assets);
+  });
+
+  it("rejects a placeholder HTML response with an HTTP success status", async () => {
+    vi.stubGlobal("fetch", async () => ({ ok: true, blob: async () => new Blob(["<html/>"], { type: "text/html" }) }));
+    await expect(loadEmbeddedAssets("commerce-feed")).rejects.toThrow(/格式不符/);
   });
 
   it("returns an empty table for semantic-only golden samples without fetching", async () => {

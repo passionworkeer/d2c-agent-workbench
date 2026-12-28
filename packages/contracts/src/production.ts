@@ -239,12 +239,12 @@ export const semanticReviewEvidenceSchema = z.object({
  * 客观评测指标。
  * 视觉与语义类指标（perceptualDiff/textConsistency/assetConsistency/semanticReview）均来自外部证据
  * （参考截图 / PRD 文本 / 资产 pHash / VLM 评分）。无证据时分数标记为 null 并通过 `*Available: false` 告知调用方：
- * 评测器会从重算权重中剔除该项，且 outcome 不能为 passed。layoutGeometry / engineering 指标始终来自真实产物，
- * 故不带 available 字段。
+ * 评测器会从重算权重中剔除该项。layoutGeometry 用 null 标记缺少参考节点。
+ * 缺少参考几何、截图对比或语义评审时 outcome 不能为 passed。
  */
 export const productionMetricsSchema = z.object({
   visual: z.object({
-    layoutGeometry: z.number().min(0).max(100),
+    layoutGeometry: z.number().min(0).max(100).nullable(),
     perceptualDiff: z.number().min(0).max(100).nullable(),
     perceptualDiffAvailable: z.boolean(),
     textConsistency: z.number().min(0).max(100).nullable(),

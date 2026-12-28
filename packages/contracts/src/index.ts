@@ -48,6 +48,38 @@ export const tokenDefinitionSchema = z.object({
 });
 export type TokenDefinition = z.infer<typeof tokenDefinitionSchema>;
 
+// 一处样式引用在产物代码中的实际形态。evaluator 唯一扫描面。
+export interface StyleRef {
+  nodeId: string;
+  property: string; // 例 "layout.gap" / "padding.right" / "styles.fills"
+  kind: "spacing" | "color" | "typography";
+  sourceValue: string | number;
+  emitted:
+    | { type: "var"; tokenName: string; declared: boolean }
+    | { type: "literal"; value: string | number; driftPx?: number };
+}
+
+export interface CodeElement {
+  nodeId: string;
+  tag: string;
+  sdsComponent?: string;
+  props: Record<string, unknown>;
+}
+
+export interface CodeArtifact {
+  mode: "draft" | "final";
+  code: string;
+  files: string[];
+  elements: CodeElement[];
+  styleRefs: StyleRef[];
+  /** 写入产物的 tokens.css 内容，包含本次评估生效的 Design Token。 */
+  tokensCss: string;
+  /** 本次生成所认为的"已声明 Token"：草稿=输入；终稿=输入 + 本地合成。 */
+  effectiveTokens: TokenDefinition[];
+  /** 输入声明表里没出现的变量名引用数（草稿=真实未声明；终稿=synthesizer 兜底后 = 0）。 */
+  inputUndeclaredCount: number;
+}
+
 export const designBundleSchema = z.object({
   manifest: z.object({
     protocolVersion: z.literal("1.0"),

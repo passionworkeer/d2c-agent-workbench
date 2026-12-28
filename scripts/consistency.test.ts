@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { zipSync } from "fflate";
@@ -221,7 +222,8 @@ describe("examples/activity-pages 真实样例 fixture 完整性", () => {
       const profile = targetProjectProfileSchema.parse(JSON.parse(readFileSync(join(dir, "target-profile.json"), "utf8")));
       const manifest = JSON.parse(readFileSync(join(dir, "assets", "manifest.json"), "utf8")) as {
         atlas: string;
-        assets: Array<{ id: string; nodeId: string; crop: unknown }>;
+        atlasSha256: string;
+        assets: Array<{ id: string; nodeId: string; crop: unknown; path?: string; sha256?: string }>;
       };
 
       // 手机端基准视口：三张真实截图都是 390 CSS px 宽
@@ -229,14 +231,26 @@ describe("examples/activity-pages 真实样例 fixture 完整性", () => {
 
       // spec 与 manifest 的资产一一对应，crop 界内且 nodeId 真实存在
       const nodeIds = new Set(spec.nodes.map((node) => node.id));
-      const manifestIds = new Set(manifest.assets.map((asset) => asset.id));
+      const byId = new Map(manifest.assets.map((asset) => [asset.id, asset]));
+      expect(byId.size).toBe(manifest.assets.length);
+      expect([...byId.keys()].sort()).toEqual(spec.assets.map(asset => asset.id).sort());
+      expect(manifest.atlas).toBe("reference.jpg");
+      const digest = (path: string) => createHash("sha256").update(readFileSync(join(dir, path))).digest("hex");
+      expect(digest(manifest.atlas)).toBe(manifest.atlasSha256);
       for (const asset of manifest.assets) {
         expect(() => assetCropSchema.parse(asset.crop)).not.toThrow();
         expect(nodeIds.has(asset.nodeId), `${fixture}/${asset.id}: manifest nodeId 不在 spec 中`).toBe(true);
       }
       for (const asset of spec.assets) {
-        expect(manifestIds.has(asset.id), `${fixture}/${asset.id}: spec 资产缺 manifest 裁切`).toBe(true);
-        expect(asset.path).toBe(manifest.atlas);
+        const entry = byId.get(asset.id)!;
+        // A scene with editable overlays removed is a distinct PNG, not a
+        // crop of the whole-page JPG. Both files have independent digests.
+        expect(asset.path).toBe(entry.path ?? manifest.atlas);
+        if (entry.path) {
+          expect(asset.mimeType).toBe("image/png");
+          expect(entry.crop).toEqual({ x: 0, y: 0, width: 1, height: 1 });
+          expect(digest(entry.path)).toBe(entry.sha256);
+        }
       }
 
       // 全部指向同一个目标仓库，路由互不冲突

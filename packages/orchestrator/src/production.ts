@@ -23,10 +23,10 @@ import {
   type ImageComparison,
   type ProductionEvaluationInput,
   type ProductionEvaluationReport,
-  type RenderedNode,
 } from "@d2c/evaluator";
 import {
   applyPatchPlan,
+  NoTargetedRepairError,
   planTargetedRepair,
   restoreRollback,
   runAllowedCommand,
@@ -180,17 +180,11 @@ function mergeViolations(groups: ProductionViolation[][]): ProductionViolation[]
 }
 
 /** 文本一致性证据：expected = spec 中 role=text 的 content.text，actual = 渲染 DOM 对应节点 textContent
- *  按 spec 节点顺序对齐；同名节点多出现时取首个，缺则填空串让 textConsistency 真实反映缺漏 */
-function deriveTextEvidence(spec: ActivitySpec, viewports: RenderResult["viewports"]): { expected: string[]; actual: string[] } {
+ *  按 spec 节点顺序对齐；只读基准视口，缺则填空串让 textConsistency 真实反映缺漏 */
+function deriveTextEvidence(spec: ActivitySpec, viewport: RenderResult["viewports"][number]): { expected: string[]; actual: string[] } {
   const textNodes = spec.nodes.filter((node) => node.role === "text" && typeof node.content?.text === "string");
   const expected = textNodes.map((node) => node.content!.text as string);
-  const actualTexts = new Map<string, string>();
-  for (const viewport of viewports) {
-    for (const [nodeId, text] of Object.entries(viewport.texts)) {
-      if (!actualTexts.has(nodeId)) actualTexts.set(nodeId, text);
-    }
-  }
-  const actual = textNodes.map((node) => actualTexts.get(node.id) ?? "");
+  const actual = textNodes.map((node) => viewport.texts[node.id] ?? "");
   return { expected, actual };
 }
 
@@ -284,32 +278,34 @@ export async function* runProductionWorkflow(
   let latestBuildArtifactId = buildArtifact.id;
   let latestEvaluationArtifactId: string | undefined;
 
-  const runRound = async function* (round: number): AsyncGenerator<TraceEvent, RoundResult> {
+  const runRound = async function* (round: number): AsyncGenerator<TraceEvent, RoundResult | undefined> {
     await captureInput(`render-${round}`, { ...input.render, buildArtifactId: latestBuildArtifactId });
     const render = await adapters.render(input.render);
     const renderArtifact = await input.artifacts.writeJson("render", `viewports-${round}`, {
       url: render.url,
-      viewports: render.viewports.map((viewport) => ({ name: viewport.name, width: viewport.width, height: viewport.height, screenshotPath: viewport.screenshotPath, horizontalOverflow: viewport.horizontalOverflow, nodes: viewport.nodes })),
+      viewports: render.viewports.map((viewport) => ({ name: viewport.name, width: viewport.width, height: viewport.height, screenshotPath: viewport.screenshotPath, horizontalOverflow: viewport.horizontalOverflow, nodes: viewport.nodes, texts: viewport.texts })),
     });
     yield event("RENDERED", `第 ${round} 轮渲染完成`, `${render.viewports.length} 个视口 · 截图与几何已采集`, { artifactId: renderArtifact.id });
 
-    const canonical = render.viewports.find((viewport) => viewport.width === spec.page.canonicalViewport.width) ?? render.viewports[0];
+    const { width, height } = spec.page.canonicalViewport;
+    const canonical = render.viewports.find((viewport) => viewport.width === width && viewport.height === height);
+    if (!canonical) {
+      yield event("FAILED", "生产闭环失败", `未采集基准视口 ${width}×${height}，无法进行评测与修复`, { width, height });
+      return;
+    }
     // Mobile 视口联合：任一视口横向溢出 → 评测按 overflow 计入 P1 硬门槛，不能单看 canonical 蒙混过关
     const anyHorizontalOverflow = render.viewports.some((viewport) => viewport.horizontalOverflow);
     // 文本证据：spec 里 role=text 节点的 content.text vs 渲染 DOM 的 textContent；同步进 EVALUATED 事件
     // 让工作台「评测分构成」面板能展开逐项对比，证明 100 分不是凭空给的
-    const textEvidence = input.textEvidence ?? deriveTextEvidence(spec, render.viewports);
-    // renderedNodes 用 canonical 为主、其它视口填补：评测关心真实节点几何，不限视口
-    const mergedNodes: Record<string, RenderedNode> = {};
-    for (const viewport of render.viewports) Object.assign(mergedNodes, viewport.nodes);
-    const renderedNodes = (canonical?.nodes ? { ...mergedNodes, ...canonical.nodes } : mergedNodes) as Record<string, RenderedNode>;
+    const textEvidence = input.textEvidence ?? deriveTextEvidence(spec, canonical);
+    const renderedNodes = canonical.nodes;
     // 像素 diff 是证据适配器：崩溃（如 looks-same 对特定 JPEG 的原生 panic）不该拖死
     // 已构建渲染成功的 run——降级为「无对比证据」，评测按缺证据记 null 并产出
     // evidence:perceptual-diff-missing P1 违规（工作台评测分构成面板会如实展示缺口）
     let comparison: ImageComparison = { equal: false, differentPixels: 0, totalPixels: 0, diffClusters: [] };
     if (input.referenceScreenshot && adapters.compareImages) {
       try {
-        comparison = await adapters.compareImages(input.referenceScreenshot, canonical?.screenshotPath ?? "");
+        comparison = await adapters.compareImages(input.referenceScreenshot, canonical.screenshotPath);
       } catch {
         // 证据缺失走既有降级路径，不伪造对比结果
       }
@@ -318,7 +314,7 @@ export async function* runProductionWorkflow(
     // 失败或未装配时回退服务端注册基准分并明确标注 registered-fallback。
     // 两者都没有才让评测保持缺证据（evidence:semantic-review-missing P1）。
     let semanticEvidence: SemanticReviewEvidence | undefined;
-    if (input.referenceScreenshot && canonical?.screenshotPath && adapters.semanticReview) {
+    if (input.referenceScreenshot && canonical.screenshotPath && adapters.semanticReview) {
       try {
         semanticEvidence = await adapters.semanticReview({
           referenceScreenshot: input.referenceScreenshot,
@@ -367,8 +363,8 @@ export async function* runProductionWorkflow(
       ...(semanticEvidence ? { semanticReview: semanticEvidence } : {}),
     });
 
-    await captureInput(`attribute-${round}`, { diffClusters: comparison.diffClusters, geometry: canonical?.nodes ?? {}, sourceMap: generated.sourceMap, evaluationArtifactId: evaluationArtifact.id });
-    const attributed = attribute(comparison.diffClusters, (canonical?.nodes ?? {}) as Parameters<typeof attribute>[1], generated.sourceMap);
+    await captureInput(`attribute-${round}`, { diffClusters: comparison.diffClusters, geometry: canonical.nodes, sourceMap: generated.sourceMap, evaluationArtifactId: evaluationArtifact.id });
+    const attributed = attribute(comparison.diffClusters, canonical.nodes, generated.sourceMap);
     const violations = mergeViolations([evaluation.violations, attributed]);
     const attributionArtifact = await input.artifacts.writeJson("attribution", `violations-${round}`, violations);
     yield event("ATTRIBUTED", `第 ${round} 轮错误归因完成`, `${attributed.length} 个区域级归因 · 合计 ${violations.length} 个违规`, { artifactId: attributionArtifact.id, violations });
@@ -387,6 +383,7 @@ export async function* runProductionWorkflow(
       step = await iterator.next();
     }
     lastResult = step.value;
+    if (!lastResult) return;
     scores.push(lastResult.evaluation.metrics.finalScore);
 
     if (lastResult.evaluation.outcome === "passed") break;
@@ -395,13 +392,21 @@ export async function* runProductionWorkflow(
     if (!repairable.length) break;
 
     await captureInput(`plan-repair-${round}`, { violations: repairable, sourceMap: generated.sourceMap, round, workspaceRoot: input.workspace.root });
-    const patchPlan = await planRepair({
-      violations: repairable,
-      sourceMap: generated.sourceMap,
-      round,
-      rollbackArtifact: `round-${round}`,
-      readFile: (path) => input.workspace.readFile(path),
-    });
+    let patchPlan: PatchPlan;
+    try {
+      patchPlan = await planRepair({
+        violations: repairable,
+        sourceMap: generated.sourceMap,
+        round,
+        rollbackArtifact: `round-${round}`,
+        readFile: (path) => input.workspace.readFile(path),
+      });
+    } catch (error) {
+      // A missing DOM node or sub-threshold delta cannot be fixed with CSS.
+      // Preserve the evaluated result and its violations for manual review.
+      if (error instanceof NoTargetedRepairError) break;
+      throw error;
+    }
     const patchArtifact = await input.artifacts.writeJson("repair", `patch-plan-${round}`, patchPlan);
     yield event("REPAIR_PLANNED", `第 ${round} 轮定向修复已规划`, `${patchPlan.operations.length} 个操作 · 仅触碰 ${patchPlan.allowedFiles.length} 个文件`, { artifactId: patchArtifact.id, allowedFiles: patchPlan.allowedFiles });
 

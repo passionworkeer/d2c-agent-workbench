@@ -237,15 +237,13 @@ Web 负责把链路和证据可视化，Skill 负责把方法迁移到其它 Age
 > 入口：顶栏「活动页生产」模式。这条链路从设计意图直达真实可构建的代码，全程 Artifact 可追溯。
 
 1. 切到「活动页生产」模式，讲清定位：D2C 演示链路（确定性管线）、I2D（可选真视觉模型）、PRODUCTION（真实构建渲染评测修复）三者边界。
-2. 点击「载入黄金样例」：展示黄金 fixture（`examples/activity-pages/campaign/`——参考稿、PRD、ActivitySpec、目标 Profile 四件套）。
-3. 点击「运行生产闭环」，按事件流讲解：
-   - **工作区播种**：目标仓库 `examples/activity-target` 复制进隔离工作区（忽略 node_modules），`pnpm install` 真实安装依赖；Profile / 命令在 `apps/server/src/profiles.ts` 服务端注册，客户端 POST 时不可注入 commands
-   - **真实代码**：生成器写出 CampaignPage.tsx + CSS Module + source map，节点带稳定 id；workspace.apply 同步落 plan.assets
-   - **typecheck / build**：真实 `tsc` 与 `vite build`，白名单命令、最小 env 白名单（PATH/Node/HOME 等），超时杀树；失败即 P0，分数不可覆盖；**修复后失败自动 restoreRollback 到修复前快照**
-   - **渲染评测**：`vite preview` 起服务，Playwright 双视口（desktop 1440×900 + mobile 390×844）渲染，采集逐节点几何——首轮 hero 偏移 48px（目标仓库骨架的已知问题），产出 `layout:hero` P1；**任一视口横向溢出也是 P1 硬门槛**
-   - **归因与局部修复**：点击违规展示 Region → Node → Source（CampaignPage.module.css 的 .hero），**桌面截图上叠加红框圈出 hero 区域**（按节点几何等比缩放、按 severity 上色），修复仅触碰 1 个文件，CSS 声明级替换，回滚快照已存档
-   - **诚实评分**：复评后看「评测分构成」面板——总分 = 视觉 × .70 + 工程 × .30；perceptualDiff 走真实像素 diff（每个黄金样例在服务端注册了 reference.png + compareImages 适配器），textConsistency 100 附带 spec 文本 vs 渲染 DOM 的逐项对比（展开面板可见每行 ✓），semanticReview 是服务端黄金基准（闭环外另有「VLM 语义复核」按钮拉真视觉模型并列对比，不计入 finalScore）——**评测本身不撒谎**
-   - **复评通过**：修复后重新 typecheck/build/渲染评测，hero 回到 (0,0,1440,500)，终局分数 ≥90，状态 COMPLETED。
+2. 选择快手商城、夏日游戏节或养萌宠红包，点「运行 Mock 演示」查看存档里的事件、源码和交互预览。页面从已保存的 TSX/CSS 编译，历史评测结果随存档保留。
+3. 需要重新生成时点「运行生产闭环」，按事件流讲解。
+   - **工作区播种** 把目标仓库 `examples/activity-target` 复制进隔离工作区，安装依赖。Profile 和命令在 `apps/server/src/profiles.ts` 注册。
+   - **代码和构建** 查看生成的 Page、CSS Module 和 Source Map，核对 typecheck 和构建结果。构建失败不允许通过。
+   - **渲染评测** 采集基准视口及移动端的逐节点几何。截图、文本和几何取自同一基准视口。只要有一个视口横向溢出，就保留 P1 违规。
+   - **问题定位** 查看差异区域、节点和代码位置。可修复的布局问题会生成定向补丁，修复后重新检查和构建，失败时恢复快照。单独的 `campaign` 回归样例展示了 48px Hero 偏移的修复。
+   - **结果解释** 展开「评测分构成」，核对视觉分 70% 和工程分 30% 的来源。语义分要区分预注册基准与模型输出，像素差异包括长页末尾缺失的行。最后查看真实运行状态和剩余违规。
 4. 收尾追问点：
    - **为什么不重新生成整页？** 修复是文件级定向 patch（≤5 文件、幂等 CSS/AST 补丁），保留人工确认的映射与编辑。
    - **怎么防刷分？** build 失败是 P0 硬门槛；任一视口溢出是 P1 硬门槛；评测输入全部来自真实渲染几何；缺证据记 null 按可用项归一权重而非默认 100

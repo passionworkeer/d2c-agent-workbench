@@ -96,25 +96,25 @@ export async function compareImageArtifacts(reference: string, current: string, 
       throw new Error(`拒绝解码比对超大/非法图像：${image.width}x${image.height}`);
     }
   }
-  if (referenceImage.width === currentImage.width && referenceImage.height === currentImage.height) {
-    return looksSameComparison(reference, current, referenceImage.width * referenceImage.height);
+  // Native widths need no resize allocation. The pixel budget above still applies.
+  if (options.normalizeWidth === undefined && referenceImage.width === currentImage.width) {
+    return looksSameComparison(reference, current, currentImage.width * Math.max(referenceImage.height, currentImage.height));
   }
   const normalizeWidth = options.normalizeWidth ?? currentImage.width;
   if (!Number.isInteger(normalizeWidth) || normalizeWidth < 1 || normalizeWidth > MAX_NORMALIZE_WIDTH) {
     throw new Error(`normalizeWidth 超出合理范围：${normalizeWidth}`);
   }
   const width = Math.min(normalizeWidth, currentImage.width);
-  const scaledHeight = Math.max(1, Math.round((width * referenceImage.height) / referenceImage.width));
-  // 高度不一致（fullPage 截图长度差）时取公共顶部区域比对
-  const height = Math.min(scaledHeight, currentImage.height);
-  const scaledReference = referenceImage.resize({ w: width, h: scaledHeight }).crop({ x: 0, y: 0, w: width, h: height });
-  const croppedCurrent = currentImage.width === width && currentImage.height === height
-    ? currentImage
-    : currentImage.crop({ x: 0, y: 0, w: width, h: height });
-  // 经结构化参数收窄后再调 getBuffer：直接在联合类型上调用会触发 jimp 泛型 overload 冲突
-  const asPng = (image: { getBuffer(mime: "image/png"): Promise<Buffer> }) => image.getBuffer("image/png");
-  const [referenceBuffer, currentBuffer] = await Promise.all([asPng(scaledReference), asPng(croppedCurrent)]);
-  return looksSameComparison(referenceBuffer, currentBuffer, width * height);
+  const normalize = async (image: typeof referenceImage, original: string) => {
+    if (image.width === width) return { source: original, height: image.height };
+    const height = Math.max(1, Math.round(width * image.height / image.width));
+    if (width * height > MAX_DECODED_PIXELS) throw new Error(`缩放后图像过大：${width}x${height}`);
+    const scaled: { getBuffer(mime: "image/png"): Promise<Buffer> } = image.resize({ w: width, h: height });
+    return { source: await scaled.getBuffer("image/png"), height };
+  };
+  // 等比缩放两张图。保留长页尾部，交给 looks-same 将缺失行计入 diff 和归因区域。
+  const [left, right] = await Promise.all([normalize(referenceImage, reference), normalize(currentImage, current)]);
+  return looksSameComparison(left.source, right.source, width * Math.max(left.height, right.height));
 }
 
 export async function compareAssetPHash(reference: string, current: string): Promise<number> {
@@ -135,13 +135,13 @@ function geometryScore(reference: Record<string, Rect>, rendered: Record<string,
     const sizeError = (Math.abs(actual.width - expected.width) + Math.abs(actual.height - expected.height)) / Math.max(1, expected.width + expected.height);
     errors.push({ nodeId, expected, actual, error: Math.min(1, positionError + sizeError) });
   }
-  const average = errors.length ? errors.reduce((sum, item) => sum + item.error, 0) / errors.length : 0;
+  if (!errors.length) return { score: null, errors };
+  const average = errors.reduce((sum, item) => sum + item.error, 0) / errors.length;
   return { score: clamp(100 * (1 - average)), errors };
 }
 
 function textScore(expected: string[], actual: string[]): number {
-  if (!expected.length) return 100;
-  return clamp(100 * expected.filter((value, index) => actual[index]?.trim() === value.trim()).length / expected.length);
+  return clamp(100 * expected.filter((value, index) => actual[index]?.trim() === value.trim()).length / Math.max(expected.length, actual.length));
 }
 
 function locators(sourceMap: D2CSourceMap, nodeIds: string[]) {
@@ -157,20 +157,23 @@ export function evaluateProductionRun(input: ProductionEvaluationInput): Product
   const geometry = geometryScore(input.referenceNodes, input.renderedNodes);
   // 证据可用性：每项指标从「真实产物」推导。无证据时分数记 null 并标记 unavailable，
   // re-weight 时剔除该项归一化，避免无证据项以默认值偷换 100 假装通过。
-  const perceptualAvailable = input.image.totalPixels > 0;
+  const { differentPixels, totalPixels } = input.image;
+  const perceptualAvailable = Number.isSafeInteger(totalPixels) && totalPixels > 0
+    && Number.isSafeInteger(differentPixels) && differentPixels >= 0 && differentPixels <= totalPixels;
   const textAvailable = input.text.expected.length > 0;
-  const assetAvailable = input.assets.length > 0;
-  const semanticAvailable = input.semanticReviewScore !== undefined;
-  const perceptualDiff = perceptualAvailable
-    ? clamp(100 * (1 - ratio(input.image.differentPixels, input.image.totalPixels, 0)))
-    : null;
+  const assetAvailable = input.assets.length > 0
+    && input.assets.every(({ pHashDistance }) => Number.isFinite(pHashDistance) && pHashDistance >= 0 && pHashDistance <= 1);
+  const perceptualDiff = perceptualAvailable ? clamp(100 * (1 - differentPixels / totalPixels)) : null;
   const textConsistency = textAvailable ? textScore(input.text.expected, input.text.actual) : null;
   const assetConsistency = assetAvailable
     ? clamp(100 * (1 - input.assets.reduce((sum, asset) => sum + asset.pHashDistance, 0) / input.assets.length))
     : null;
-  const semanticReview = semanticAvailable ? clamp(input.semanticReviewScore ?? 90) : null;
-  // colorEffects 来自 perceptualDiff + layoutGeometry；perceptual 缺证据时该指标亦缺
-  const colorEffects = perceptualAvailable ? clamp(((perceptualDiff ?? 0) + geometry.score) / 2) : null;
+  const { semanticReviewScore } = input;
+  const semanticReview = semanticReviewScore !== undefined && semanticReviewScore >= 0 && semanticReviewScore <= 100
+    ? clamp(semanticReviewScore) : null;
+  const semanticAvailable = semanticReview !== null;
+  const colorEffects = perceptualDiff !== null && geometry.score !== null
+    ? clamp((perceptualDiff + geometry.score) / 2) : null;
   // 设计质量：Playwright 已采集 fontSize/color/backgroundColor/geometry；evaluator 按规则评判
   // 最小字号 / WCAG AA 对比度 / 44×44 点击区域 / 间距节奏。无文本/小组件节点时记 null
   const designQualityReport = evaluateDesignQuality({ renderedNodes: input.renderedNodes, sourceMap: input.sourceMap });
@@ -181,7 +184,7 @@ export function evaluateProductionRun(input: ProductionEvaluationInput): Product
     textConsistency,
     textConsistencyAvailable: textAvailable,
     colorEffects,
-    colorEffectsAvailable: perceptualAvailable,
+    colorEffectsAvailable: colorEffects !== null,
     assetConsistency,
     assetConsistencyAvailable: assetAvailable,
     semanticReview,
@@ -199,19 +202,20 @@ export function evaluateProductionRun(input: ProductionEvaluationInput): Product
     accessibility: clamp(input.engineering.accessibleNodeRatio * 100),
     codeComplexity: clamp(input.engineering.complexityScore),
   };
-  // 视觉分数：layoutGeometry 始终有证据，其余按 available 归一化权重；
-  // designQuality 也始终来自 Playwright 渲染产物（heuristic 全空时记 null 不参与平均）。
-  // layoutGeometry 权重从 0.30 降至 0.20，让出 0.10 给 designQuality（web-design-guidelines 规则化）。
-  const visualWeights: Array<{ score: number; weight: number }> = [{ score: visual.layoutGeometry, weight: .20 }];
-  if (visual.designQuality !== null) visualWeights.push({ score: visual.designQuality, weight: .10 });
-  if (visual.perceptualDiffAvailable && visual.perceptualDiff !== null) visualWeights.push({ score: visual.perceptualDiff, weight: .25 });
-  if (visual.textConsistencyAvailable && visual.textConsistency !== null) visualWeights.push({ score: visual.textConsistency, weight: .15 });
-  if (visual.colorEffectsAvailable && visual.colorEffects !== null) visualWeights.push({ score: visual.colorEffects, weight: .10 });
-  if (visual.assetConsistencyAvailable && visual.assetConsistency !== null) visualWeights.push({ score: visual.assetConsistency, weight: .10 });
-  if (visual.semanticReviewAvailable && visual.semanticReview !== null) visualWeights.push({ score: visual.semanticReview, weight: .10 });
-  const visualTotalWeight = visualWeights.reduce((sum, item) => sum + item.weight, 0);
-  const visualScore = visualTotalWeight > 0
-    ? clamp(visualWeights.reduce((sum, item) => sum + item.score * (item.weight / visualTotalWeight), 0))
+  // 只按有证据的指标归一化，0 分是有效观测，不能用 truthiness 过滤。
+  const candidates: Array<[number | null, number]> = [
+    [visual.layoutGeometry, .20],
+    [visual.designQuality, .10],
+    [visual.perceptualDiff, .25],
+    [visual.textConsistency, .15],
+    [visual.colorEffects, .10],
+    [visual.assetConsistency, .10],
+    [visual.semanticReview, .10],
+  ];
+  const measured = candidates.filter((item): item is [number, number] => item[0] !== null);
+  const totalWeight = measured.reduce((sum, [, weight]) => sum + weight, 0);
+  const visualScore = totalWeight > 0
+    ? clamp(measured.reduce((sum, [score, weight]) => sum + score * (weight / totalWeight), 0))
     : 0;
   const engineeringValues = Object.values(engineering);
   const engineeringScore = clamp(engineeringValues.reduce((sum, value) => sum + value, 0) / engineeringValues.length);
@@ -226,6 +230,10 @@ export function evaluateProductionRun(input: ProductionEvaluationInput): Product
   }));
   if (input.horizontalOverflow) violations.push(makeViolation({ id: "responsive:horizontal-overflow", severity: "P1", type: "responsive", nodeIds: Object.keys(input.renderedNodes), sourceLocators: input.sourceMap.locators, expected: { horizontalOverflow: false }, actual: { horizontalOverflow: true }, suggestedAction: "修正移动端宽度、换行或溢出规则" }));
   // 缺关键证据自身就是一个严重违规：评测没真证据就不能宣告通过
+  if (geometry.score === null) violations.push(makeViolation({
+    id: "evidence:geometry-missing", severity: "P1", type: "build", nodeIds: [], sourceLocators: [],
+    expected: { referenceNodes: "provided" }, actual: { referenceNodes: "missing" }, suggestedAction: "提供基准视口的参考节点几何",
+  }));
   if (!perceptualAvailable) violations.push(makeViolation({ id: "evidence:perceptual-diff-missing", severity: "P1", type: "build", nodeIds: [], sourceLocators: [], expected: { referenceScreenshot: "provided" }, actual: { referenceScreenshot: "missing" }, suggestedAction: "提供参考截图并接入 compareImages 适配器" }));
   if (!semanticAvailable) violations.push(makeViolation({ id: "evidence:semantic-review-missing", severity: "P1", type: "build", nodeIds: [], sourceLocators: [], expected: { semanticReviewScore: "provided" }, actual: { semanticReviewScore: "missing" }, suggestedAction: "在服务端可信适配器中接入 VLM 语义评审；不要接受客户端注入分数" }));
   if (textAvailable && textConsistency !== null && textConsistency < 100) violations.push(makeViolation({ id: "text:consistency", severity: "P1", type: "text", nodeIds: [], sourceLocators: [], expected: input.text.expected, actual: input.text.actual, suggestedAction: "以 PRD 文本为准修正内容和换行" }));

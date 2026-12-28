@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildFigmaImportBundle, imageDimensions, type FigmaExportNode, type FigmaImportAsset, type FigmaImportBundle } from "@d2c/figma-patcher";
+import { buildFigmaImportBundle, figmaAssetSources, imageDimensions, type FigmaExportNode, type FigmaImportAsset, type FigmaImportBundle } from "@d2c/figma-patcher";
 import type { ActivitySpec } from "@d2c/contracts";
 import { describe, expect, it } from "vitest";
 import { parseFigmaImportBundle } from "./import";
@@ -36,12 +36,11 @@ describe("pre-generated figma import bundles", () => {
       };
       const embeddedAssets: FigmaImportAsset[] = [];
       const dimensionsByPath = new Map<string, { width: number; height: number }>();
-      for (const [index, assetPath] of [...new Set(spec.assets.map((asset) => asset.path))].entries()) {
-        const bytes = await readFile(join(fixtureRoot, fixtureId, assetPath));
-        const mimeType = spec.assets.find((asset) => asset.path === assetPath)!.mimeType;
-        const dimensions = imageDimensions(bytes, mimeType);
-        if (dimensions) dimensionsByPath.set(assetPath, dimensions);
-        embeddedAssets.push({ id: assetPath === "reference.jpg" ? "reference" : `scene-${index}`, path: assetPath, mimeType, data: bytes.toString("base64") });
+      for (const source of figmaAssetSources(spec)) {
+        const bytes = await readFile(join(fixtureRoot, fixtureId, source.path));
+        const dimensions = imageDimensions(bytes, source.mimeType);
+        if (dimensions) dimensionsByPath.set(source.path, dimensions);
+        embeddedAssets.push({ ...source, data: bytes.toString("base64") });
       }
       const bundle: FigmaImportBundle = buildFigmaImportBundle(spec, {}, embeddedAssets);
       // 插件同款解析器必须原样接受
@@ -99,7 +98,14 @@ describe("pre-generated figma import bundles", () => {
         expect(node!.imageCrop!.width).toBeCloseTo(assetEntry.crop.width, 3);
         expect(node!.imageCrop!.height).toBeCloseTo(assetEntry.crop.height, 3);
       }
-      await writeFile(join(fixtureRoot, fixtureId, "figma-import.json"), `${JSON.stringify(bundle, null, 2)}\n`, "utf8");
+      const path = join(fixtureRoot, fixtureId, "figma-import.json");
+      const serialized = `${JSON.stringify(bundle, null, 2)}\n`;
+      if (process.env.D2C_RECORD_FIGMA === "1") {
+        await writeFile(path, serialized, "utf8");
+      } else {
+        const saved = await readFile(path, "utf8");
+        expect(saved.replaceAll("\r\n", "\n") === serialized, `${fixtureId}: 预生成导入包与当前源码不一致`).toBe(true);
+      }
     });
   }
 });

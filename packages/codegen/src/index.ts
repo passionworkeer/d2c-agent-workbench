@@ -1,5 +1,8 @@
 import {
+  type CodeArtifact,
+  type CodeElement,
   type ComponentMapping,
+  type StyleRef,
   type TokenBinding,
   type TokenDefinition,
   type UISpec,
@@ -8,37 +11,9 @@ import {
 
 export * from "./production";
 
-// 一处样式引用在产物代码中的实际形态。evaluator 唯一扫描面。
-export interface StyleRef {
-  nodeId: string;
-  property: string; // 例 "layout.gap" / "padding.right" / "styles.fills"
-  kind: "spacing" | "color" | "typography";
-  sourceValue: string | number;
-  emitted:
-    | { type: "var"; tokenName: string; declared: boolean }
-    | { type: "literal"; value: string | number; driftPx?: number };
-}
-
-export interface CodeElement {
-  nodeId: string;
-  tag: string;
-  sdsComponent?: string;
-  props: Record<string, unknown>;
-}
-
-export interface CodeArtifact {
-  mode: "draft" | "final";
-  code: string;
-  files: string[];
-  elements: CodeElement[];
-  styleRefs: StyleRef[];
-  /** 写入产物的 tokens.css 内容，包含本次评估生效的 Design Token。 */
-  tokensCss: string;
-  /** 本次生成所认为的"已声明 Token"：草稿=输入；终稿=输入 + 本地合成。 */
-  effectiveTokens: TokenDefinition[];
-  /** 输入声明表里没出现的变量名引用数（草稿=真实未声明；终稿=synthesizer 兜底后 = 0）。 */
-  inputUndeclaredCount: number;
-}
+// Preserve existing imports while keeping the artifact contract independent
+// of code generation. The evaluator only consumes these shared types.
+export type { CodeArtifact, CodeElement, StyleRef } from "@d2c/contracts";
 
 function isValueBinding(value: number | TokenBinding | undefined): value is TokenBinding {
   return typeof value === "object" && value !== null && "variable" in value;

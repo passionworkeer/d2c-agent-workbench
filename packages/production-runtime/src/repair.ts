@@ -136,6 +136,14 @@ function currentCssValue(css: string, selector: string, property: string): numbe
   return match?.[1] ? Number(match[1]) : 0;
 }
 
+/** The evaluation is valid but there is no actionable CSS correction. */
+export class NoTargetedRepairError extends Error {
+  constructor() {
+    super("no repairable violations with style locators found");
+    this.name = "NoTargetedRepairError";
+  }
+}
+
 export async function planTargetedRepair(input: RepairPlanningInput): Promise<PatchPlan> {
   const cssCache = new Map<string, string>();
   const cssFor = async (path: string) => {
@@ -146,42 +154,51 @@ export async function planTargetedRepair(input: RepairPlanningInput): Promise<Pa
     return source;
   };
   const operations: CssPatchOperation[] = [];
-  const targetViolationIds: string[] = [];
+  const targetViolationIds = new Set<string>();
+  const files = new Set<string>();
+  const byNode = new Map<string, D2CSourceMap["locators"][number]>();
+  for (const locator of input.sourceMap.locators) {
+    if (locator.styleFile && locator.styleSelector && !byNode.has(locator.nodeId)) byNode.set(locator.nodeId, locator);
+  }
   for (const violation of input.violations) {
     if (violation.type !== "layout") continue;
     const expected = violation.expected;
     const actual = violation.actual;
     if (!isRect(expected) || !isRect(actual)) continue;
-    const before = operations.length;
-    for (const nodeId of violation.nodeIds) {
-      const locator = input.sourceMap.locators.find((entry) => entry.nodeId === nodeId);
+    const dx = expected.x - actual.x;
+    const dy = expected.y - actual.y;
+    const resizeWidth = Math.abs(expected.width - actual.width) >= 8;
+    const resizeHeight = Math.abs(expected.height - actual.height) >= 8;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && !resizeWidth && !resizeHeight) continue;
+    for (const nodeId of new Set(violation.nodeIds)) {
+      const locator = byNode.get(nodeId);
       if (!locator?.styleFile || !locator.styleSelector) continue;
+      // Apply the budget before reading the file or crediting the violation.
+      if (files.size >= 5 && !files.has(locator.styleFile)) continue;
       const css = await cssFor(locator.styleFile);
-      const dx = expected.x - actual.x;
-      const dy = expected.y - actual.y;
+      files.add(locator.styleFile);
+      targetViolationIds.add(violation.id);
       if (Math.abs(dx) >= 1) {
         operations.push({ kind: "css", file: locator.styleFile, selector: locator.styleSelector, property: "margin-left", value: `${currentCssValue(css, locator.styleSelector, "margin-left") + dx}px` });
       }
       if (Math.abs(dy) >= 1) {
         operations.push({ kind: "css", file: locator.styleFile, selector: locator.styleSelector, property: "margin-top", value: `${currentCssValue(css, locator.styleSelector, "margin-top") + dy}px` });
       }
-      if (Math.abs(expected.width - actual.width) >= 8) {
+      if (resizeWidth) {
         operations.push({ kind: "css", file: locator.styleFile, selector: locator.styleSelector, property: "width", value: `${expected.width}px` });
       }
-      if (Math.abs(expected.height - actual.height) >= 8) {
+      if (resizeHeight) {
         operations.push({ kind: "css", file: locator.styleFile, selector: locator.styleSelector, property: "height", value: `${expected.height}px` });
       }
     }
-    if (operations.length > before) targetViolationIds.push(violation.id);
   }
-  if (!operations.length) throw new Error("no repairable violations with style locators found");
-  const allowedFiles = [...new Set(operations.map((operation) => operation.file))].slice(0, 5);
-  const bounded = operations.filter((operation) => allowedFiles.includes(operation.file));
+  if (!operations.length) throw new NoTargetedRepairError();
+  const allowedFiles = [...files];
   return patchPlanSchema.parse({
     round: input.round,
-    targetViolationIds,
-    expectedImprovement: `修正 ${targetViolationIds.join("、")} 的布局偏移，仅触碰 ${allowedFiles.length} 个文件`,
-    operations: bounded,
+    targetViolationIds: [...targetViolationIds],
+    expectedImprovement: `修正 ${[...targetViolationIds].join("、")} 的布局偏移，仅触碰 ${allowedFiles.length} 个文件`,
+    operations,
     allowedFiles,
     rollbackArtifact: input.rollbackArtifact,
   });

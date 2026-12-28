@@ -83,6 +83,21 @@ describe("validatePatchPlan", () => {
 });
 
 describe("planTargetedRepair", () => {
+  it("never claims or reads a sixth CSS file outside the repair budget", async () => {
+    const locators = Array.from({ length: 6 }, (_, index) => ({
+      ...sourceMap.locators[0]!, nodeId: `node-${index}`, styleFile: `src/pages/${index}.module.css`,
+    }));
+    const read: string[] = [];
+    const plan = await planTargetedRepair({
+      sourceMap: { ...sourceMap, locators }, round: 1, rollbackArtifact: "test",
+      violations: locators.map(({ nodeId }) => ({ ...layoutViolation, id: `layout:${nodeId}`, nodeIds: [nodeId] })),
+      readFile: async (file) => { read.push(file); return ".hero { display: flex; }"; },
+    });
+    expect(read).toEqual(locators.slice(0, 5).map(locator => locator.styleFile));
+    expect(plan.allowedFiles).toEqual(read);
+    expect(plan.targetViolationIds).toEqual(locators.slice(0, 5).map(locator => `layout:${locator.nodeId}`));
+  });
+
   it("derives css margin fixes from layout deltas", async () => {
     const workspace = await createWorkspace({ "src/pages/campaign/CampaignPage.module.css": ".hero {\n  display: flex;\n}\n" });
     const plan = await planTargetedRepair({

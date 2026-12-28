@@ -22,6 +22,8 @@
     },
     {
       "id": "pet-stage-art",
+      "path": "stage-scene.png",
+      "sha256": "1c291014701b2eee0175658a9458aa317ee4a98e282c48d806b820799e746d74",
       "nodeId": "pet-stage-art",
       "purpose": "stage-scene.png 全幅：红色绒面圆台 + 聚光灯 + 香蕉服饰宠物「比比拉布」，已移除可编辑控件",
       "alt": "穿香蕉服饰的棕白花色宠物站在红色圆台上",

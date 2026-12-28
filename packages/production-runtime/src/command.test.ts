@@ -31,4 +31,17 @@ describe("runAllowedCommand", () => {
     expect(result.timedOut).toBe(true);
     expect(result.exitCode).not.toBe(0);
   });
+
+  it.skipIf(process.platform === "win32")("stops a package manager's worker before inherited pipes can keep the job alive", async () => {
+    // A bounded stand-in for pnpm -> vite. Even with a broken implementation
+    // the grandchild exits by itself instead of leaving a background service.
+    const worker = "console.log('ready'); setTimeout(() => console.log('orphan'), 2500)";
+    const manager = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(worker)}], { stdio: "inherit" })`;
+    const command = [process.execPath, "-e", manager];
+    const result = await runAllowedCommand(command, {
+      cwd: process.cwd(), allowedCommands: [command], timeoutMs: 1500,
+    });
+    expect(result.timedOut).toBe(true);
+    expect(result.stdout.trim()).toBe("ready");
+  }, 10_000);
 });

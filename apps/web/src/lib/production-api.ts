@@ -1,3 +1,4 @@
+import { figmaAssetSources } from "@d2c/figma-patcher";
 import type { ActivitySpec, ProductionMetrics, ProductionViolation, SpecEditOp, TraceEvent, ComponentMapping, Rect, SemanticReviewEvidence } from "@d2c/contracts";
 // 三张真实移动活动页：examples/activity-pages 下 fixture 是单一事实源，?raw 内联进前端包
 import commerceFeedSpecJson from "../../../../examples/activity-pages/commerce-feed/activity-spec.json?raw";
@@ -6,6 +7,8 @@ import petRedPacketSpecJson from "../../../../examples/activity-pages/pet-red-pa
 // 图集原图以 Vite 资产 URL 引入：下载 Figma 导入包时按需 fetch 成 base64 随包携带
 import commerceFeedAtlasUrl from "../../../../examples/activity-pages/commerce-feed/reference.jpg?url";
 import gameFestivalAtlasUrl from "../../../../examples/activity-pages/summer-game-festival/reference.jpg?url";
+import gameFestivalSceneUrl from "../../../../examples/activity-pages/summer-game-festival/hero-scene.png?url";
+import petRedPacketSceneUrl from "../../../../examples/activity-pages/pet-red-packet/stage-scene.png?url";
 import petRedPacketAtlasUrl from "../../../../examples/activity-pages/pet-red-packet/reference.jpg?url";
 
 // 生产模式 API client：ActivitySpec → 真实构建/渲染/评测/修复闭环。
@@ -193,26 +196,37 @@ export interface EmbeddedSampleAsset {
   data: string;
 }
 
-// 真实样例的图集即整页原图（单一 reference.jpg）；campaign/summer-form 纯语义组件无素材
-async function fetchAssetAsBase64(url: string): Promise<{ mimeType: string; data: string }> {
+// Editable scene artwork has a separate source from the full-page atlas.
+const sceneUrls: Record<string, string> = {
+  "hero-scene.png": gameFestivalSceneUrl,
+  "stage-scene.png": petRedPacketSceneUrl,
+};
+
+async function fetchAssetAsBase64(url: string, mimeType: string): Promise<string> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`素材加载失败（HTTP ${response.status}）`);
   const blob = await response.blob();
+  if (!blob.size || (blob.type && blob.type !== mimeType && blob.type !== "application/octet-stream")) {
+    throw new Error(`素材为空或格式不符，期望 ${mimeType}`);
+  }
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error("素材读取失败"));
     reader.readAsDataURL(blob);
   });
-  return { mimeType: blob.type || "image/jpeg", data: dataUrl.slice(dataUrl.indexOf(",") + 1) };
+  return dataUrl.slice(dataUrl.indexOf(",") + 1);
 }
 
-/** 按样例加载自包含素材：真实样例取整页图集，黄金样例返回空表 */
+/** Fetch each physical source once, even when many crops share its atlas. */
 export async function loadEmbeddedAssets(sampleId: string): Promise<EmbeddedSampleAsset[]> {
-  const url = SAMPLE_ATLAS_URL[sampleId];
-  if (!url) return [];
-  const { mimeType, data } = await fetchAssetAsBase64(url);
-  return [{ id: "reference", path: "reference.jpg", mimeType, data }];
+  const sample = GOLDEN_SAMPLES.find(item => item.id === sampleId);
+  if (!sample) return [];
+  return Promise.all(figmaAssetSources(sample.payload.spec).map(async (source) => {
+    const url = source.path === "reference.jpg" ? SAMPLE_ATLAS_URL[sampleId] : sceneUrls[source.path];
+    if (!url) throw new Error(`缺少素材源：${source.path}`);
+    return { ...source, data: await fetchAssetAsBase64(url, source.mimeType) };
+  }));
 }
 
 /** 黄金样例：不同结构的活动页共享同一目标仓库骨架（含可修复的基线间距问题） */
